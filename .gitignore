@@ -1,0 +1,91 @@
+# Gradle
+.gradle/
+build/
+gradle.properties
+
+# Local configuration file (sdk path, etc.)
+local.properties
+
+# Log/OS files
+*.log
+
+# Android Studio
+.idea/
+*.iml
+.vscode/
+
+# Generated files
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Keystore files (if you don't want to share them)
+*.jks
+*.keystore
+
+# App build outputs
+app/build/
+
+# Java
+java_pid*.hprof
+
+# Claude Code specific
+.claude/
+
+# Firebase
+google-services.json
+# Keep template file
+!app/google-services.json.template
+
+# APK output files
+*.apk
+*.aab
+*.ap_
+
+# Profiler files
+proguard/
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# IDE
+.settings/
+.project
+.classpath
+.factorypath
+.metadata
+.recommenders/
+
+# Kotlin
+*.kotlin_module
+
+# Environment files
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Backup files
+*.bak
+*.backup
+*.orig
+
+# Project summaries
+summaries/
+CLAUDE.md
+
+firebase_admin_config.json

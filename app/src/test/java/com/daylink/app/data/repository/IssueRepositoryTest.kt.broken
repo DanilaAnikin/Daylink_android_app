@@ -1,0 +1,649 @@
+package com.daylink.app.data.repository
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.daylink.app.data.AppDatabase
+import com.daylink.app.data.local.dao.CommentDao
+import com.daylink.app.data.local.dao.IssueDao
+import com.daylink.app.data.local.dao.OutboxDao
+import com.daylink.app.data.local.entities.CommentEntity
+import com.daylink.app.data.local.entities.IssueEntity
+import com.daylink.app.data.local.enums.Impact
+import com.daylink.app.data.local.enums.IssueQueue
+import com.daylink.app.data.local.enums.IssueStatus
+import com.daylink.app.data.local.enums.Severity
+import com.daylink.app.data.remote.api.IssuesApi
+import com.daylink.app.data.remote.api.TasksApi
+import com.daylink.app.data.remote.models.CreateIssueRequest
+import com.daylink.app.data.remote.models.IssueResponse
+import com.daylink.app.data.remote.models.ConvertIssueRequest
+import com.daylink.app.data.remote.models.TaskResponse
+import com.daylink.app.util.ApiResult
+import com.daylink.app.util.NetworkMonitor
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.mockito.kotlin.*
+import org.robolectric.RobolectricTestRunner
+import retrofit2.Response
+import java.util.UUID
+
+/**
+ * Unit tests for IssueRepositoryImpl - T029 Implementation
+ *
+ * Tests cover:
+ * - T029.1: Issues persist immediately after createIssue() call (optimistic insert)
+ * - T029.2: Issues filtered by workspace_id correctly (workspace scoping)
+ * - T029.3: convertIssueToTask() is atomic (rollback on failure)
+ * - T029.4: Cascade delete works (deleting issue deletes comments)
+ * - T029.5: Issues persist after repository re-instantiation (simulates app restart)
+ * - T029.6: Issues survive offline scenarios
+ *
+ * @since 2025-10-16
+ * @see IssueRepositoryImpl
+ * @see T023, T024, T025, T027 for related implementation tasks
+ */
+@RunWith(RobolectricTestRunner::class)
+class IssueRepositoryTest {
+
+    private lateinit var database: AppDatabase
+    private lateinit var issueDao: IssueDao
+    private lateinit var commentDao: CommentDao
+    private lateinit var outboxDao: OutboxDao
+    private lateinit var workspaceDao: com.daylink.app.data.local.dao.WorkspaceDao
+    private lateinit var workspaceMembershipDao: com.daylink.app.data.local.dao.WorkspaceMembershipDao
+    private lateinit var issuesApi: IssuesApi
+    private lateinit var tasksApi: TasksApi
+    private lateinit var networkMonitor: NetworkMonitor
+    private lateinit var authRepository: com.daylink.app.repository.AuthRepository
+    private lateinit var repository: IssueRepositoryImpl
+
+    private val testWorkspaceId = UUID.randomUUID().toString()
+    private val testUserId = UUID.randomUUID().toString()
+
+    @Before
+    fun setUp() {
+        // Create in-memory database for testing
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+
+        issueDao = database.issueDao()
+        commentDao = database.commentDao()
+        outboxDao = database.outboxDao()
+        workspaceDao = database.workspaceDao()
+        workspaceMembershipDao = database.orgWorkspaceMembershipDao()
+
+        // Mock API and network monitor
+        issuesApi = mock()
+        tasksApi = mock()
+        networkMonitor = mock {
+            on { isOnline } doReturn false  // Default to offline for pessimistic testing
+        }
+
+        // Mock auth repository to return test user
+        authRepository = mock {
+            onBlocking { getCurrentUser() } doReturn Result.success(
+                com.daylink.app.network.models.User(
+                    id = testUserId.hashCode(),  // Convert String UUID to Int for User.id
+                    email = "test@example.com",
+                    username = "testuser",
+                    firstName = "Test",
+                    lastName = "User",
+                    isEmailVerified = true,
+                    authenticationMethod = "password_only",
+                    isAdmin = false,
+                    createdAt = "2025-01-01T00:00:00Z",
+                    lastLoginAt = "2025-01-01T00:00:00Z"
+                )
+            )
+        }
+
+        // Create repository instance
+        repository = IssueRepositoryImpl(
+            issueDao = issueDao,
+            commentDao = commentDao,
+            outboxDao = outboxDao,
+            issuesApi = issuesApi,
+            tasksApi = tasksApi,
+            networkMonitor = networkMonitor,
+            workspaceDao = workspaceDao,
+            workspaceMembershipDao = workspaceMembershipDao,
+            authRepository = authRepository
+        )
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    // ============================================================================
+    // T029.1: Issues persist immediately after createIssue() call (optimistic insert)
+    // ============================================================================
+
+    @Test
+    fun `T029_1 - createIssue persists to Room immediately even when offline`() = runTest {
+        // Arrange
+        val request = CreateIssueRequest(
+            title = "Test Bug",
+            workspaceId = testWorkspaceId,
+            description = "Test Description",
+            severity = Severity.HIGH,
+            impact = Impact.HIGH,
+            queue = IssueQueue.BUGS
+        )
+
+        // Act - Create issue while offline
+        val result = repository.createIssue(request)
+
+        // Assert - Should return Success with local entity (T027 optimistic pattern)
+        assertTrue("Expected Success with local entity when offline", result is ApiResult.Success)
+
+        // Assert - Issue should be persisted locally immediately
+        val issues = issueDao.getByWorkspace(testWorkspaceId).first()
+        assertEquals("Expected 1 issue in database", 1, issues.size)
+
+        val savedIssue = issues[0]
+        assertEquals("Title should match", request.title, savedIssue.title)
+        assertEquals("Description should match", request.description, savedIssue.description)
+        assertEquals("Severity should match", request.severity, savedIssue.severity)
+        assertEquals("Impact should match", request.impact, savedIssue.impact)
+        assertEquals("Queue should match", request.queue, savedIssue.queue)
+        assertEquals("Status should default to NEW", IssueStatus.NEW, savedIssue.status)
+    }
+
+    @Test
+    fun `T029_1 - createIssue persists before API call when online`() = runTest {
+        // Arrange
+        val request = CreateIssueRequest(
+            title = "Online Bug",
+            workspaceId = testWorkspaceId,
+            description = "Created online",
+            severity = Severity.CRITICAL,
+            impact = Impact.HIGH,
+            queue = IssueQueue.BUGS
+        )
+
+        // Mock online status
+        whenever(networkMonitor.isOnline).thenReturn(true)
+
+        // Mock API response
+        val serverIssueId = UUID.randomUUID().toString()
+        val apiResponse = IssueResponse(
+            id = serverIssueId,
+            workspaceId = testWorkspaceId,
+            title = request.title,
+            description = request.description,
+            status = "new",
+            severity = "critical",
+            impact = "high",
+            queue = "bugs",
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = "2025-01-01T00:00:00Z",
+            updatedAt = "2025-01-01T00:00:00Z"
+        )
+        whenever(issuesApi.createIssue(any())).thenReturn(Response.success(apiResponse))
+
+        // Act
+        val result = repository.createIssue(request)
+
+        // Assert - Should succeed
+        assertTrue("Expected Success when online with valid API", result is ApiResult.Success)
+
+        // Assert - Issue exists in database (with server ID)
+        val issues = issueDao.getByWorkspace(testWorkspaceId).first()
+        assertTrue("Expected at least 1 issue in database", issues.isNotEmpty())
+
+        val savedIssue = issues.find { it.id == serverIssueId }
+        assertNotNull("Expected issue with server ID", savedIssue)
+        assertEquals("Title should match", request.title, savedIssue?.title)
+    }
+
+    // ============================================================================
+    // T029.2: Issues filtered by workspace_id correctly (T023 requirement)
+    // ============================================================================
+
+    @Test
+    fun `T029_2 - getIssuesByWorkspace filters by workspace_id only`() = runTest {
+        // Arrange - Create issues in two different workspaces
+        val workspace1 = UUID.randomUUID().toString()
+        val workspace2 = UUID.randomUUID().toString()
+
+        val issue1 = IssueEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspace1,
+            title = "Workspace 1 Bug",
+            description = "In workspace 1",
+            status = IssueStatus.NEW,
+            severity = Severity.HIGH,
+            impact = Impact.HIGH,
+            queue = IssueQueue.BUGS,
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        val issue2 = IssueEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspace2,
+            title = "Workspace 2 Bug",
+            description = "In workspace 2",
+            status = IssueStatus.NEW,
+            severity = Severity.LOW,
+            impact = Impact.LOW,
+            queue = IssueQueue.BUGS,
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        val issue3 = IssueEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspace1,
+            title = "Workspace 1 Bug 2",
+            description = "Another in workspace 1",
+            status = IssueStatus.TRIAGED,
+            severity = Severity.MEDIUM,
+            impact = Impact.MEDIUM,
+            queue = IssueQueue.SUPPORT_REQUESTS,
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        issueDao.insert(issue1)
+        issueDao.insert(issue2)
+        issueDao.insert(issue3)
+
+        // Act - Query workspace 1
+        val workspace1Issues = repository.getIssuesByWorkspace(workspace1).first()
+
+        // Assert - Should only return workspace 1 issues (T023 requirement)
+        assertEquals("Expected 2 issues in workspace 1", 2, workspace1Issues.size)
+        assertTrue("Expected issue1 in results", workspace1Issues.any { it.id == issue1.id })
+        assertTrue("Expected issue3 in results", workspace1Issues.any { it.id == issue3.id })
+        assertFalse("Should NOT include issue2 from workspace 2", workspace1Issues.any { it.id == issue2.id })
+
+        // Act - Query workspace 2
+        val workspace2Issues = repository.getIssuesByWorkspace(workspace2).first()
+
+        // Assert - Should only return workspace 2 issues
+        assertEquals("Expected 1 issue in workspace 2", 1, workspace2Issues.size)
+        assertEquals("Expected issue2 in results", issue2.id, workspace2Issues[0].id)
+    }
+
+    // ============================================================================
+    // T029.3: convertIssueToTask() is atomic (rollback on failure - T024)
+    // ============================================================================
+
+    @Test
+    fun `T029_3 - convertIssueToTask is atomic - rollback on API failure`() = runTest {
+        // Arrange - Create issue
+        val issueId = UUID.randomUUID().toString()
+        val originalIssue = IssueEntity(
+            id = issueId,
+            workspaceId = testWorkspaceId,
+            title = "Bug to Convert",
+            description = "Will be converted to task",
+            status = IssueStatus.TRIAGED,
+            severity = Severity.HIGH,
+            impact = Impact.HIGH,
+            queue = IssueQueue.BUGS,
+            assigneeId = testUserId,
+            createdByUserId = testUserId,
+            taskId = null,  // Not converted yet
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+        issueDao.insert(originalIssue)
+
+        // Mock online but API fails
+        whenever(networkMonitor.isOnline).thenReturn(true)
+        whenever(issuesApi.convertIssueToTask(any(), any()))
+            .thenReturn(Response.error(500, okhttp3.ResponseBody.create(null, "Server error")))
+
+        // Act - Attempt conversion (should fail)
+        val convertRequest = ConvertIssueRequest(
+            projectId = UUID.randomUUID().toString()
+        )
+        val result = repository.convertIssueToTask(issueId, convertRequest)
+
+        // Assert - Conversion should fail
+        assertTrue("Expected Error result", result is ApiResult.Error)
+
+        // Assert - Issue should remain unchanged (T024 @Transaction ensures atomicity)
+        val issueAfterFailure = issueDao.getById(issueId)
+        assertNotNull("Issue should still exist", issueAfterFailure)
+        assertEquals("Status should remain TRIAGED", IssueStatus.TRIAGED, issueAfterFailure?.status)
+        assertNull("Task ID should remain null (not converted)", issueAfterFailure?.taskId)
+    }
+
+    @Test
+    fun `T029_3 - convertIssueToTask updates issue when successful`() = runTest {
+        // Arrange - Create issue
+        val issueId = UUID.randomUUID().toString()
+        val originalIssue = IssueEntity(
+            id = issueId,
+            workspaceId = testWorkspaceId,
+            title = "Bug to Convert",
+            description = "Will be converted to task",
+            status = IssueStatus.TRIAGED,
+            severity = Severity.HIGH,
+            impact = Impact.HIGH,
+            queue = IssueQueue.BUGS,
+            assigneeId = testUserId,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+        issueDao.insert(originalIssue)
+
+        // Mock online and successful API
+        whenever(networkMonitor.isOnline).thenReturn(true)
+        val taskId = UUID.randomUUID().toString()
+        val projectId = UUID.randomUUID().toString()
+        val taskResponse = TaskResponse(
+            id = taskId,
+            projectId = projectId,
+            parentTaskId = null,
+            title = "Task from Bug",
+            description = originalIssue.description,
+            status = "todo",
+            priority = "high",
+            assigneeId = testUserId,
+            dueDate = null,
+            estimatedHours = null,
+            sortOrder = 0,
+            createdAt = "2025-01-01T00:00:00Z",
+            updatedAt = "2025-01-01T00:00:00Z"
+        )
+        whenever(issuesApi.convertIssueToTask(any(), any())).thenReturn(Response.success(taskResponse))
+
+        // Act - Convert issue
+        val convertRequest = ConvertIssueRequest(
+            projectId = projectId
+        )
+        val result = repository.convertIssueToTask(issueId, convertRequest)
+
+        // Assert - Conversion should succeed
+        assertTrue("Expected Success result", result is ApiResult.Success)
+
+        // Assert - Issue should be updated with task_id and status=RESOLVED (T024 atomic update)
+        val updatedIssue = issueDao.getById(issueId)
+        assertNotNull("Issue should still exist", updatedIssue)
+        assertEquals("Status should be RESOLVED", IssueStatus.RESOLVED, updatedIssue?.status)
+        assertEquals("Task ID should be set", taskId, updatedIssue?.taskId)
+    }
+
+    // ============================================================================
+    // T029.4: Cascade delete works (deleting issue deletes comments - T025)
+    // ============================================================================
+
+    @Test
+    fun `T029_4 - deleting issue cascades to delete comments (T025 requirement)`() = runTest {
+        // Arrange - Create issue with comments
+        val issueId = UUID.randomUUID().toString()
+        val issue = IssueEntity(
+            id = issueId,
+            workspaceId = testWorkspaceId,
+            title = "Issue with Comments",
+            description = "Will be deleted",
+            status = IssueStatus.NEW,
+            severity = Severity.LOW,
+            impact = Impact.LOW,
+            queue = IssueQueue.BUGS,
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+        issueDao.insert(issue)
+
+        // Create multiple comments on the issue
+        val comment1 = CommentEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = testWorkspaceId,
+            issueId = issueId,
+            projectId = null,
+            userId = testUserId,
+            content = "First comment",
+            mentions = emptyList(),
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        val comment2 = CommentEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = testWorkspaceId,
+            issueId = issueId,
+            projectId = null,
+            userId = testUserId,
+            content = "Second comment",
+            mentions = emptyList(),
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        commentDao.insert(comment1)
+        commentDao.insert(comment2)
+
+        // Verify comments exist
+        val commentsBeforeDelete = commentDao.getByIssue(testWorkspaceId, issueId).first()
+        assertEquals("Expected 2 comments before delete", 2, commentsBeforeDelete.size)
+
+        // Act - Delete issue
+        issueDao.deleteById(issueId)
+
+        // Assert - Issue should be deleted
+        val deletedIssue = issueDao.getById(issueId)
+        assertNull("Issue should be deleted", deletedIssue)
+
+        // Assert - Comments should be cascaded deleted (T025 requirement - foreign key CASCADE)
+        val commentsAfterDelete = commentDao.getByIssue(testWorkspaceId, issueId).first()
+        assertEquals("Expected 0 comments after cascade delete (T025)", 0, commentsAfterDelete.size)
+    }
+
+    // ============================================================================
+    // T029.5: Issues persist after repository re-instantiation (app restart)
+    // ============================================================================
+
+    @Test
+    fun `T029_5 - issues persist across repository re-instantiation (simulates app restart)`() = runTest {
+        // Arrange - Create issue with first repository instance
+        val request = CreateIssueRequest(
+            title = "Persistent Bug",
+            workspaceId = testWorkspaceId,
+            description = "Should survive app restart",
+            severity = Severity.CRITICAL,
+            impact = Impact.HIGH,
+            queue = IssueQueue.BUGS
+        )
+
+        repository.createIssue(request)
+
+        // Act - Destroy repository and create new instance (simulates app restart)
+        val newRepository = IssueRepositoryImpl(
+            issueDao = issueDao,  // Same database instance
+            commentDao = commentDao,
+            outboxDao = outboxDao,
+            issuesApi = mock(),
+            tasksApi = mock(),
+            networkMonitor = networkMonitor,
+            workspaceDao = workspaceDao,
+            workspaceMembershipDao = workspaceMembershipDao,
+            authRepository = authRepository
+        )
+
+        // Query from new repository instance
+        val issues = newRepository.getIssuesByWorkspace(testWorkspaceId).first()
+
+        // Assert - Issue should still exist (T027 requirement - immediate persistence)
+        assertEquals("Expected 1 issue to survive restart", 1, issues.size)
+        assertEquals("Title should match", request.title, issues[0].title)
+        assertEquals("Description should match", request.description, issues[0].description)
+        assertEquals("Severity should match", request.severity, issues[0].severity)
+    }
+
+    // ============================================================================
+    // T029.6: Issues survive offline scenarios
+    // ============================================================================
+
+    @Test
+    fun `T029_6 - issues created offline survive and sync when online`() = runTest {
+        // Phase 1: Create issue while offline
+        val request = CreateIssueRequest(
+            title = "Offline Bug",
+            workspaceId = testWorkspaceId,
+            description = "Created without network",
+            severity = Severity.MEDIUM,
+            impact = Impact.MEDIUM,
+            queue = IssueQueue.BUGS
+        )
+
+        whenever(networkMonitor.isOnline).thenReturn(false)
+        val result = repository.createIssue(request)
+
+        // Assert - Should succeed with local entity (optimistic)
+        assertTrue("Expected Success with local entity when offline", result is ApiResult.Success)
+
+        // Verify issue exists locally
+        val offlineIssues = issueDao.getByWorkspace(testWorkspaceId).first()
+        assertEquals("Issue should exist locally when offline", 1, offlineIssues.size)
+        val localIssue = offlineIssues[0]
+
+        // Phase 2: Simulate coming back online and syncing
+        whenever(networkMonitor.isOnline).thenReturn(true)
+
+        // Mock server accepting the issue
+        val serverIssueId = UUID.randomUUID().toString()
+        val apiResponse = IssueResponse(
+            id = serverIssueId,
+            workspaceId = testWorkspaceId,
+            title = request.title,
+            description = request.description,
+            status = "new",
+            severity = "medium",
+            impact = "medium",
+            queue = "bugs",
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = "2025-01-01T00:00:00Z",
+            updatedAt = "2025-01-01T00:00:00Z"
+        )
+        whenever(issuesApi.createIssue(any())).thenReturn(Response.success(apiResponse))
+
+        // Simulate retry (would be done by outbox worker)
+        repository.createIssue(request)
+
+        // Assert - Both local and server issues may exist (depending on cleanup timing)
+        val onlineIssues = issueDao.getByWorkspace(testWorkspaceId).first()
+        assertTrue("At least one issue should exist after sync", onlineIssues.isNotEmpty())
+
+        // Server issue should exist
+        val serverIssue = onlineIssues.find { it.id == serverIssueId }
+        assertNotNull("Server issue should exist", serverIssue)
+        assertEquals("Server issue title should match", request.title, serverIssue?.title)
+    }
+
+    // ============================================================================
+    // T058: Workspace Data Isolation Tests for Issues
+    // ============================================================================
+
+    @Test
+    fun `T058_issues - issues filtered by workspace_id only (100 percent isolation)`() = runTest {
+        // Arrange - Create 2 workspaces
+        val workspaceA = UUID.randomUUID().toString()
+        val workspaceB = UUID.randomUUID().toString()
+
+        workspaceDao.insert(com.daylink.app.data.local.entities.WorkspaceEntity(
+            id = workspaceA,
+            name = "Workspace A",
+            ownerId = testUserId,
+            storageQuotaGb = 100.0,
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        ))
+        workspaceDao.insert(com.daylink.app.data.local.entities.WorkspaceEntity(
+            id = workspaceB,
+            name = "Workspace B",
+            ownerId = testUserId,
+            storageQuotaGb = 100.0,
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        ))
+
+        // Create issues in each workspace
+        val issueA1 = IssueEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspaceA,
+            title = "Bug A1",
+            description = "In workspace A",
+            status = IssueStatus.NEW,
+            severity = Severity.HIGH,
+            impact = Impact.HIGH,
+            queue = IssueQueue.BUGS,
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+        val issueB1 = IssueEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspaceB,
+            title = "Bug B1",
+            description = "In workspace B",
+            status = IssueStatus.TRIAGED,
+            severity = Severity.LOW,
+            impact = Impact.LOW,
+            queue = IssueQueue.BUGS,
+            assigneeId = null,
+            createdByUserId = testUserId,
+            taskId = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        issueDao.insert(issueA1)
+        issueDao.insert(issueB1)
+
+        // Act - Query workspace A issues
+        val workspaceAIssues = repository.getIssuesByWorkspace(workspaceA).first()
+
+        // Assert - Should ONLY return workspace A issues (SC-005: 100% isolation)
+        assertEquals("Expected exactly 1 issue in workspace A", 1, workspaceAIssues.size)
+        assertEquals("Expected issueA1", issueA1.id, workspaceAIssues[0].id)
+        assertFalse("Should NOT include issueB1", workspaceAIssues.any { it.id == issueB1.id })
+
+        // Act - Query workspace B issues
+        val workspaceBIssues = repository.getIssuesByWorkspace(workspaceB).first()
+
+        // Assert - Should ONLY return workspace B issues (SC-005: 100% isolation)
+        assertEquals("Expected exactly 1 issue in workspace B", 1, workspaceBIssues.size)
+        assertEquals("Expected issueB1", issueB1.id, workspaceBIssues[0].id)
+        assertFalse("Should NOT include issueA1", workspaceBIssues.any { it.id == issueA1.id })
+    }
+}

@@ -1,0 +1,235 @@
+// ============================================================================
+// PHASE 3 ADDITIONS TO app/build.gradle.kts
+// Feature 031: Android Staged Rollout Configuration
+//
+// INSTRUCTIONS:
+// 1. Backup current app/build.gradle.kts
+// 2. Add the sections below to your existing build.gradle.kts
+// 3. Configure signing with your keystore credentials
+// 4. Test builds: ./gradlew assembleAlphaRelease, assembleBetaRelease, assembleProductionRelease
+// ============================================================================
+
+// ADD THIS SECTION AFTER defaultConfig { ... }
+
+android {
+    // ... existing configuration ...
+
+    // ========== PRODUCT FLAVORS FOR STAGED ROLLOUT ==========
+    flavorDimensions += "release_stage"
+
+    productFlavors {
+        create("alpha") {
+            dimension = "release_stage"
+            applicationIdSuffix = ".alpha"
+            versionNameSuffix = "-alpha"
+
+            // BuildConfig fields
+            buildConfigField("String", "RELEASE_STAGE", "\"alpha\"")
+            buildConfigField("int", "MAX_RETRY_ATTEMPTS", "7")
+            buildConfigField("boolean", "ENABLE_CRASHLYTICS", "true")
+            buildConfigField("boolean", "ENABLE_VERBOSE_LOGGING", "true")
+            buildConfigField("int", "SCHEMA_VERSION", "24")
+
+            // Alpha-specific configuration
+            resValue("string", "app_name", "Daylink Alpha")
+            resValue("string", "release_stage_label", "ALPHA")
+        }
+
+        create("beta") {
+            dimension = "release_stage"
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta"
+
+            // BuildConfig fields
+            buildConfigField("String", "RELEASE_STAGE", "\"beta\"")
+            buildConfigField("int", "MAX_RETRY_ATTEMPTS", "7")
+            buildConfigField("boolean", "ENABLE_CRASHLYTICS", "true")
+            buildConfigField("boolean", "ENABLE_VERBOSE_LOGGING", "false")
+            buildConfigField("int", "SCHEMA_VERSION", "24")
+
+            // Beta-specific configuration
+            resValue("string", "app_name", "Daylink Beta")
+            resValue("string", "release_stage_label", "BETA")
+        }
+
+        create("production") {
+            dimension = "release_stage"
+
+            // BuildConfig fields
+            buildConfigField("String", "RELEASE_STAGE", "\"production\"")
+            buildConfigField("int", "MAX_RETRY_ATTEMPTS", "7")
+            buildConfigField("boolean", "ENABLE_CRASHLYTICS", "true")
+            buildConfigField("boolean", "ENABLE_VERBOSE_LOGGING", "false")
+            buildConfigField("int", "SCHEMA_VERSION", "24")
+
+            // Production configuration
+            resValue("string", "app_name", "Daylink")
+            resValue("string", "release_stage_label", "")
+        }
+    }
+
+    // ========== SIGNING CONFIGURATION ==========
+    signingConfigs {
+        create("release") {
+            // OPTION 1: Use environment variables (recommended for CI/CD)
+            storeFile = file(System.getenv("KEYSTORE_PATH") ?: "keystore.jks")
+            storePassword = System.getenv("KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("KEY_ALIAS")
+            keyPassword = System.getenv("KEY_PASSWORD")
+
+            // OPTION 2: Use gradle.properties (alternative, add to ~/.gradle/gradle.properties)
+            // storeFile = file(project.property("KEYSTORE_PATH") as String? ?: "keystore.jks")
+            // storePassword = project.property("KEYSTORE_PASSWORD") as String?
+            // keyAlias = project.property("KEY_ALIAS") as String?
+            // keyPassword = project.property("KEY_PASSWORD") as String?
+        }
+    }
+
+    // ========== BUILD TYPES (UPDATE EXISTING) ==========
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+
+            // Production auth service URL
+            buildConfigField("String", "AUTH_SERVICE_URL", "\"https://auth.daylink.ai\"")
+            buildConfigField("String", "BUILD_VARIANT", "\"production\"")
+
+            // Apply signing config
+            signingConfig = signingConfigs.getByName("release")
+        }
+
+        debug {
+            isMinifyEnabled = false
+            buildConfigField("String", "AUTH_SERVICE_URL", "\"http://185.120.71.223:8001\"")
+            buildConfigField("String", "BUILD_VARIANT", "\"debug\"")
+        }
+    }
+
+    // ========== VERSION CONFIGURATION (UPDATE EXISTING defaultConfig) ==========
+    defaultConfig {
+        // ... existing config ...
+
+        versionCode = 24  // Incremented from 23 (matches schema version)
+        versionName = "1.24.0"  // Major.Minor.Patch format
+
+        // Notification system configuration
+        buildConfigField("int", "NOTIFICATION_RETRY_BASE_DELAY_MS", "1000")  // 1 second
+        buildConfigField("int", "NOTIFICATION_MAX_RETRY_DELAY_MS", "64000")  // 64 seconds
+        buildConfigField("boolean", "ENABLE_NOTIFICATION_ENCRYPTION", "true")
+        buildConfigField("boolean", "ENABLE_FTS5_SEARCH", "true")
+    }
+
+    // ========== BUILD CONFIGURATION ==========
+    applicationVariants.all {
+        val variant = this
+        variant.outputs.all {
+            val output = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+
+            // Custom APK naming: daylink-{flavor}-{buildType}-v{versionName}.apk
+            output.outputFileName = "daylink-${variant.flavorName}-${variant.buildType.name}-v${variant.versionName}.apk"
+        }
+    }
+}
+
+// ========== CRASHLYTICS MAPPING FILE UPLOAD ==========
+// Automatically upload ProGuard mapping files to Firebase Crashlytics
+afterEvaluate {
+    android.applicationVariants.all { variant ->
+        if (variant.buildType.name == "release") {
+            val variantName = variant.name.capitalize()
+            val mappingFileTask = tasks.findByName("assembleProductionRelease")
+
+            mappingFileTask?.doLast {
+                println("Upload mapping file to Crashlytics:")
+                println("firebase crashlytics:symbols:upload --app=YOUR_FIREBASE_APP_ID ${variant.mappingFile}")
+            }
+        }
+    }
+}
+
+// ========== HELPER TASKS ==========
+tasks.register("buildAllReleaseVariants") {
+    group = "build"
+    description = "Build all release variants (alpha, beta, production)"
+
+    dependsOn("assembleAlphaRelease", "assembleBetaRelease", "assembleProductionRelease")
+
+    doLast {
+        println("All release variants built successfully!")
+        println("APKs:")
+        println("  - app/build/outputs/apk/alpha/release/daylink-alpha-release-v1.24.0-alpha.apk")
+        println("  - app/build/outputs/apk/beta/release/daylink-beta-release-v1.24.0-beta.apk")
+        println("  - app/build/outputs/apk/production/release/daylink-production-release-v1.24.0.apk")
+    }
+}
+
+tasks.register("verifyReleaseSignatures") {
+    group = "verification"
+    description = "Verify all release APKs are signed correctly"
+
+    dependsOn("buildAllReleaseVariants")
+
+    doLast {
+        val apkDir = file("app/build/outputs/apk")
+        val flavors = listOf("alpha", "beta", "production")
+
+        flavors.forEach { flavor ->
+            val versionSuffix = if (flavor == "production") "" else "-$flavor"
+            val apkPath = "$apkDir/$flavor/release/daylink-$flavor-release-v1.24.0$versionSuffix.apk"
+
+            println("Verifying signature: $apkPath")
+            exec {
+                commandLine("jarsigner", "-verify", "-verbose", "-certs", apkPath)
+            }
+        }
+    }
+}
+
+tasks.register("printBuildInfo") {
+    group = "help"
+    description = "Print build configuration information"
+
+    doLast {
+        println("""
+        ╔════════════════════════════════════════════════════════════╗
+        ║           ANDROID PHASE 3 BUILD CONFIGURATION              ║
+        ╚════════════════════════════════════════════════════════════╝
+
+        Version Code: 24
+        Version Name: 1.24.0
+        Schema Version: 24
+
+        PRODUCT FLAVORS:
+        - alpha (com.danila.voiceassistant.alpha)
+        - beta (com.danila.voiceassistant.beta)
+        - production (com.danila.voiceassistant)
+
+        BUILD COMMANDS:
+        ./gradlew assembleAlphaRelease
+        ./gradlew assembleBetaRelease
+        ./gradlew assembleProductionRelease
+        ./gradlew buildAllReleaseVariants
+
+        TESTING COMMANDS:
+        ./gradlew testDebugUnitTest
+        ./gradlew connectedDebugAndroidTest
+        ./gradlew verifyReleaseSignatures
+
+        KEYSTORE CONFIGURATION:
+        Environment Variables Required:
+        - KEYSTORE_PATH
+        - KEYSTORE_PASSWORD
+        - KEY_ALIAS
+        - KEY_PASSWORD
+
+        Current Keystore: ${System.getenv("KEYSTORE_PATH") ?: "NOT SET"}
+
+        ╔════════════════════════════════════════════════════════════╗
+        """.trimIndent())
+    }
+}

@@ -1,0 +1,532 @@
+package com.danila.voiceassistant.service
+
+import android.content.Context
+import android.util.Log
+import androidx.hilt.work.HiltWorker
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.danila.voiceassistant.data.AppDatabase
+import com.danila.voiceassistant.data.local.dao.NotificationSyncStateDao
+import com.danila.voiceassistant.data.models.CapturedNotification
+import com.danila.voiceassistant.network.NotificationApiService
+import com.danila.voiceassistant.network.models.CreateNotificationRequest
+import com.danila.voiceassistant.utils.NotificationRetryPolicy
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * WorkManager worker for syncing captured notifications to backend API.
+ *
+ * **Feature**: 033 - Android Notifications System (Phase 4: User Story 2)
+ * **Tasks**: T055, T056, T085, T086
+ *
+ * **Phase 4 Enhancements**:
+ * - Integration with NotificationSyncStateDao for state tracking (T055)
+ * - Exponential backoff retry: 1s, 2s, 4s, 8s, 16s, 32s, 64s (T056)
+ * - Mark as abandoned after 7 retries (T056)
+ * - Update sync state (retryCount, lastError, nextRetryAt, syncStatus) (T056)
+ *
+ * **Functionality**:
+ * - Fetches pending notifications from Room database (sync_status='pending')
+ * - Gets personal workspace ID from backend (cached after first fetch)
+ * - POSTs each notification to backend API
+ * - Updates sync status (synced/failed/abandoned) in NotificationSyncStateEntity
+ * - Handles errors with exponential backoff retry (7 attempts: 1s, 2s, 4s, 8s, 16s, 32s, 64s)
+ *
+ * **Sync Flow**:
+ * 1. Fetch pending notifications: syncStateDao.getPendingSync(currentTimeMillis)
+ * 2. Get personal workspace ID: GET /api/v1/workspaces/personal (cached)
+ * 3. For each notification:
+ *    a. Build request: {message, source_app, source_channel='android_notification'}
+ *    b. POST to /api/v1/workspaces/{workspace_id}/notifications
+ *    c. On success: Update syncStatus='synced', set syncedAt
+ *    d. On retryable error: Increment retryCount, calculate nextRetryAt with exponential backoff
+ *    e. On max retries (7): Mark as abandoned (syncStatus='abandoned')
+ *    f. On permanent error (400, 403): Mark as abandoned
+ * 4. Return Result.success() when all ready notifications synced
+ *
+ * **Error Handling**:
+ * - 400 Bad Request: Mark as abandoned (invalid data)
+ * - 401 Unauthorized: Retry after token refresh (AuthInterceptor handles this)
+ * - 403 Forbidden: Mark as abandoned (permission issue)
+ * - 404 Not Found: Refresh personal workspace ID and retry
+ * - 429 Too Many Requests: Retry with exponential backoff
+ * - 503 Service Unavailable: Retry with exponential backoff
+ * - Network errors: Retry with exponential backoff
+ *
+ * **WorkManager Configuration**:
+ * - Constraints: CONNECTED network required
+ * - Backoff policy: EXPONENTIAL with 30-second initial delay
+ * - Periodic trigger: Every 15 minutes for pending notifications
+ * - Connectivity-triggered: On network restoration
+ *
+ * **Caching Strategy**:
+ * - Personal workspace ID cached in SharedPreferences after first fetch
+ * - Cache key: "personal_workspace_id"
+ * - Cache invalidation: On 404 error or user logout
+ *
+ * **Triggering**:
+ * - DaylinkNotificationListener triggers on each notification capture
+ * - Periodic: WorkManager.enqueuePeriodicWork every 15 minutes
+ * - Connectivity: On network restoration
+ *
+ * @param context Application context
+ * @param workerParams Worker parameters
+ * @param database Injected AppDatabase instance
+ * @param syncStateDao Injected NotificationSyncStateDao for state tracking
+ * @param notificationApiService Injected Retrofit API service
+ */
+@HiltWorker
+class NotificationSyncWorker @AssistedInject constructor(
+    @Assisted private val context: Context,
+    @Assisted workerParams: WorkerParameters,
+    private val database: AppDatabase,
+    private val syncStateDao: NotificationSyncStateDao,
+    private val notificationApiService: NotificationApiService
+) : CoroutineWorker(context, workerParams) {
+
+    companion object {
+        private const val TAG = "NotificationSyncWorker"
+
+        // SharedPreferences keys for caching
+        private const val PREFS_NAME = "notification_sync_prefs"
+        private const val KEY_PERSONAL_WORKSPACE_ID = "personal_workspace_id"
+
+        // Retry configuration (Phase 4: T056)
+        private const val MAX_RETRY_ATTEMPTS = 7 // 1s, 2s, 4s, 8s, 16s, 32s, 64s
+    }
+
+    /**
+     * Main work execution method.
+     *
+     * **Tasks**: T055, T056, T086 - Phase 4 Enhanced Sync Logic
+     *
+     * **Phase 4 Flow**:
+     * 1. Fetch pending notifications ready for sync (nextRetryAt <= now)
+     * 2. Get personal workspace ID (cached)
+     * 3. Sync each notification with retry tracking:
+     *    a. POST to backend API
+     *    b. On success: Mark as synced with syncedAt timestamp
+     *    c. On retryable error: Increment retryCount, calculate nextRetryAt with exponential backoff
+     *    d. On max retries (7): Mark as abandoned
+     *    e. On permanent error (400, 403): Mark as abandoned immediately
+     * 4. Return success when all ready notifications processed
+     *
+     * **Return Values**:
+     * - Result.success(): All ready notifications processed (synced or abandoned)
+     * - Result.retry(): Network error or API error (WorkManager retries with backoff)
+     * - Result.failure(): Permanent failure (should not happen)
+     */
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        Log.d(TAG, "Starting notification sync work (Phase 4)")
+
+        try {
+            val currentTimeMillis = System.currentTimeMillis()
+
+            // 1. Fetch pending notifications ready for retry (Phase 4: T055)
+            val pendingSyncStates = syncStateDao.getPendingSync(currentTimeMillis)
+
+            if (pendingSyncStates.isEmpty()) {
+                Log.d(TAG, "No pending notifications ready for sync")
+                return@withContext Result.success()
+            }
+
+            Log.d(TAG, "Found ${pendingSyncStates.size} pending notifications ready for sync")
+
+            // 2. Get personal workspace ID (cached)
+            val workspaceId = getPersonalWorkspaceId() ?: run {
+                Log.e(TAG, "Failed to get personal workspace ID, will retry")
+                return@withContext Result.retry()
+            }
+
+            Log.d(TAG, "Using personal workspace ID: $workspaceId")
+
+            // 3. Sync each notification (Phase 4: T056)
+            var hasRetryableError = false
+            var successCount = 0
+            var abandonedCount = 0
+
+            for (syncState in pendingSyncStates) {
+                // Check if max retries exceeded
+                if (syncState.retryCount >= MAX_RETRY_ATTEMPTS) {
+                    Log.w(TAG, "Max retries ($MAX_RETRY_ATTEMPTS) exceeded for notification ${syncState.notificationId}, marking as abandoned")
+                    syncStateDao.markAbandoned(
+                        notificationId = syncState.notificationId,
+                        lastError = "Max retry attempts ($MAX_RETRY_ATTEMPTS) exceeded",
+                        lastAttemptAt = currentTimeMillis
+                    )
+                    abandonedCount++
+                    continue
+                }
+
+                // Get notification from database by ID
+                val notification = database.notificationDao().getById(syncState.notificationId)
+
+                if (notification == null) {
+                    Log.w(TAG, "Notification not found for sync: ${syncState.notificationId}, marking as abandoned")
+                    syncStateDao.markAbandoned(
+                        notificationId = syncState.notificationId,
+                        lastError = "Notification not found in database",
+                        lastAttemptAt = currentTimeMillis
+                    )
+                    abandonedCount++
+                    continue
+                }
+
+                // Sync notification
+                val result = syncNotificationWithRetry(notification, workspaceId, syncState)
+
+                when (result) {
+                    SyncResult.SUCCESS -> {
+                        successCount++
+                        Log.d(TAG, "Successfully synced notification ${notification.id}")
+                    }
+                    SyncResult.RETRY -> {
+                        hasRetryableError = true
+                        Log.w(TAG, "Retryable error for notification ${notification.id}, will retry later")
+                    }
+                    SyncResult.ABANDONED -> {
+                        abandonedCount++
+                        Log.e(TAG, "Permanently abandoned notification ${notification.id}")
+                    }
+                }
+            }
+
+            Log.d(TAG, "Sync completed - Success: $successCount, Abandoned: $abandonedCount, Pending retry: ${pendingSyncStates.size - successCount - abandonedCount}")
+
+            // 4. Trigger cleanup after every 50 synced notifications (T124)
+            if (successCount >= 50) {
+                Log.d(TAG, "Triggering LRU cleanup after $successCount synced notifications")
+                triggerCleanupIfNeeded()
+            }
+
+            // 5. Return result based on outcomes
+            return@withContext when {
+                hasRetryableError -> Result.retry() // Retry worker if any notification had retryable error
+                successCount > 0 || abandonedCount > 0 -> Result.success() // Made progress (synced or abandoned)
+                else -> Result.success() // All notifications processed
+            }
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error during sync", e)
+            return@withContext Result.retry()
+        }
+    }
+
+    /**
+     * Get personal workspace ID from cache or fetch from backend.
+     *
+     * **Caching Strategy**:
+     * - First call: Fetch from GET /api/v1/workspaces/personal and cache
+     * - Subsequent calls: Return cached value
+     * - Cache invalidation: On 404 error or user logout
+     *
+     * @return Personal workspace UUID or null on error
+     */
+    private suspend fun getPersonalWorkspaceId(): String? {
+        // Check cache first
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedWorkspaceId = prefs.getString(KEY_PERSONAL_WORKSPACE_ID, null)
+
+        if (!cachedWorkspaceId.isNullOrBlank()) {
+            Log.d(TAG, "Using cached personal workspace ID")
+            return cachedWorkspaceId
+        }
+
+        // Fetch from backend
+        Log.d(TAG, "Fetching personal workspace ID from backend")
+
+        return try {
+            val response = notificationApiService.getPersonalWorkspace()
+
+            if (response.isSuccessful) {
+                val workspaceId = response.body()?.id
+
+                if (workspaceId != null) {
+                    // Cache workspace ID
+                    prefs.edit().putString(KEY_PERSONAL_WORKSPACE_ID, workspaceId).apply()
+                    Log.d(TAG, "Cached personal workspace ID: $workspaceId")
+                    workspaceId
+                } else {
+                    Log.e(TAG, "Personal workspace response body is null")
+                    null
+                }
+            } else {
+                Log.e(TAG, "Failed to fetch personal workspace: ${response.code()} ${response.message()}")
+                null
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error fetching personal workspace ID", e)
+            null
+        }
+    }
+
+    /**
+     * Clear cached personal workspace ID.
+     *
+     * Called when 404 error indicates workspace doesn't exist or on user logout.
+     */
+    private fun clearPersonalWorkspaceCache() {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().remove(KEY_PERSONAL_WORKSPACE_ID).apply()
+        Log.d(TAG, "Cleared personal workspace cache")
+    }
+
+    /**
+     * Sync single notification to backend API with retry policy.
+     *
+     * **Tasks**: T055, T056 - Phase 4 Enhanced Sync with Retry Tracking
+     *
+     * **Flow**:
+     * 1. Build CreateNotificationRequest
+     * 2. POST to /api/v1/workspaces/{workspace_id}/notifications
+     * 3. Handle response with NotificationSyncStateDao updates:
+     *    - 201 Created: Mark as synced (syncStatus='synced', syncedAt=now)
+     *    - 400 Bad Request: Mark as abandoned (invalid data)
+     *    - 401 Unauthorized: Retry with exponential backoff
+     *    - 403 Forbidden: Mark as abandoned (permission issue)
+     *    - 404 Not Found: Clear workspace cache and retry
+     *    - 429 Too Many Requests: Retry with exponential backoff
+     *    - 503 Service Unavailable: Retry with exponential backoff
+     *    - Network error: Retry with exponential backoff
+     *
+     * **Phase 4 Retry Policy**:
+     * - Exponential backoff: 1s, 2s, 4s, 8s, 16s, 32s, 64s
+     * - Max retries: 7 attempts
+     * - nextRetryAt calculated using NotificationRetryPolicy
+     *
+     * @param notification Captured notification to sync
+     * @param workspaceId Personal workspace UUID
+     * @param syncState Current sync state for retry tracking
+     * @return Sync result (SUCCESS, RETRY, ABANDONED)
+     */
+    private suspend fun syncNotificationWithRetry(
+        notification: CapturedNotification,
+        workspaceId: String,
+        syncState: com.danila.voiceassistant.data.local.entities.NotificationSyncStateEntity
+    ): SyncResult {
+        val currentTimeMillis = System.currentTimeMillis()
+
+        try {
+            // Build request
+            val request = CreateNotificationRequest(
+                message = notification.getTruncatedMessage(),
+                sourceApp = notification.appName,
+                sourceChannel = CapturedNotification.SOURCE_CHANNEL,
+                timestamp = notification.timestamp.toString()
+            )
+
+            Log.d(TAG, "Syncing notification ${notification.id}: ${notification.appName} (attempt ${syncState.retryCount + 1}/$MAX_RETRY_ATTEMPTS)")
+
+            // POST to backend
+            val response = notificationApiService.createNotification(workspaceId, request)
+
+            // Handle response with Phase 4 retry tracking
+            return when (response.code()) {
+                201 -> {
+                    // Success: Mark as synced
+                    syncStateDao.markSynced(
+                        notificationId = notification.id,
+                        syncedAt = currentTimeMillis
+                    )
+                    database.notificationDao().updateSyncStatus(
+                        id = notification.id,
+                        syncStatus = CapturedNotification.SYNC_STATUS_SYNCED,
+                        workspaceId = workspaceId
+                    )
+                    Log.d(TAG, "Notification ${notification.id} synced successfully")
+                    SyncResult.SUCCESS
+                }
+
+                400 -> {
+                    // Bad request: Mark as abandoned (invalid data)
+                    syncStateDao.markAbandoned(
+                        notificationId = notification.id,
+                        lastError = "Bad request (400): Invalid notification data",
+                        lastAttemptAt = currentTimeMillis
+                    )
+                    database.notificationDao().updateSyncStatus(
+                        id = notification.id,
+                        syncStatus = CapturedNotification.SYNC_STATUS_FAILED,
+                        workspaceId = null
+                    )
+                    Log.e(TAG, "Notification ${notification.id} abandoned: Bad request (400)")
+                    SyncResult.ABANDONED
+                }
+
+                401 -> {
+                    // Unauthorized: Retry with exponential backoff
+                    val newRetryCount = syncState.retryCount + 1
+                    val nextRetryAt = currentTimeMillis + NotificationRetryPolicy.calculateBackoffDelay(newRetryCount)
+
+                    syncStateDao.markFailed(
+                        notificationId = notification.id,
+                        retryCount = newRetryCount,
+                        lastError = "Unauthorized (401): Token refresh needed",
+                        lastAttemptAt = currentTimeMillis,
+                        nextRetryAt = nextRetryAt
+                    )
+                    Log.w(TAG, "Notification ${notification.id} unauthorized (401), will retry at $nextRetryAt")
+                    SyncResult.RETRY
+                }
+
+                403 -> {
+                    // Forbidden: Mark as abandoned (permission issue)
+                    syncStateDao.markAbandoned(
+                        notificationId = notification.id,
+                        lastError = "Forbidden (403): Permission denied",
+                        lastAttemptAt = currentTimeMillis
+                    )
+                    database.notificationDao().updateSyncStatus(
+                        id = notification.id,
+                        syncStatus = CapturedNotification.SYNC_STATUS_FAILED,
+                        workspaceId = null
+                    )
+                    Log.e(TAG, "Notification ${notification.id} abandoned: Forbidden (403)")
+                    SyncResult.ABANDONED
+                }
+
+                404 -> {
+                    // Not found: Clear workspace cache and retry
+                    clearPersonalWorkspaceCache()
+                    val newRetryCount = syncState.retryCount + 1
+                    val nextRetryAt = currentTimeMillis + NotificationRetryPolicy.calculateBackoffDelay(newRetryCount)
+
+                    syncStateDao.markFailed(
+                        notificationId = notification.id,
+                        retryCount = newRetryCount,
+                        lastError = "Workspace not found (404)",
+                        lastAttemptAt = currentTimeMillis,
+                        nextRetryAt = nextRetryAt
+                    )
+                    Log.w(TAG, "Workspace not found (404), cleared cache and will retry")
+                    SyncResult.RETRY
+                }
+
+                429 -> {
+                    // Rate limited: Retry with exponential backoff
+                    val newRetryCount = syncState.retryCount + 1
+                    val nextRetryAt = currentTimeMillis + NotificationRetryPolicy.calculateBackoffDelay(newRetryCount)
+
+                    syncStateDao.markFailed(
+                        notificationId = notification.id,
+                        retryCount = newRetryCount,
+                        lastError = "Rate limited (429)",
+                        lastAttemptAt = currentTimeMillis,
+                        nextRetryAt = nextRetryAt
+                    )
+                    Log.w(TAG, "Rate limited (429), will retry with backoff")
+                    SyncResult.RETRY
+                }
+
+                in 500..599 -> {
+                    // Server error: Retry with exponential backoff
+                    val newRetryCount = syncState.retryCount + 1
+                    val nextRetryAt = currentTimeMillis + NotificationRetryPolicy.calculateBackoffDelay(newRetryCount)
+
+                    syncStateDao.markFailed(
+                        notificationId = notification.id,
+                        retryCount = newRetryCount,
+                        lastError = "Server error (${response.code()})",
+                        lastAttemptAt = currentTimeMillis,
+                        nextRetryAt = nextRetryAt
+                    )
+                    Log.w(TAG, "Server error (${response.code()}), will retry")
+                    SyncResult.RETRY
+                }
+
+                else -> {
+                    // Unexpected status: Retry with exponential backoff
+                    val newRetryCount = syncState.retryCount + 1
+                    val nextRetryAt = currentTimeMillis + NotificationRetryPolicy.calculateBackoffDelay(newRetryCount)
+
+                    syncStateDao.markFailed(
+                        notificationId = notification.id,
+                        retryCount = newRetryCount,
+                        lastError = "Unexpected status (${response.code()})",
+                        lastAttemptAt = currentTimeMillis,
+                        nextRetryAt = nextRetryAt
+                    )
+                    Log.w(TAG, "Unexpected status ${response.code()}, will retry")
+                    SyncResult.RETRY
+                }
+            }
+
+        } catch (e: Exception) {
+            // Network error: Retry with exponential backoff
+            val newRetryCount = syncState.retryCount + 1
+            val nextRetryAt = currentTimeMillis + NotificationRetryPolicy.calculateBackoffDelay(newRetryCount)
+
+            syncStateDao.markFailed(
+                notificationId = notification.id,
+                retryCount = newRetryCount,
+                lastError = "Network error: ${e.message}",
+                lastAttemptAt = currentTimeMillis,
+                nextRetryAt = nextRetryAt
+            )
+            Log.e(TAG, "Error syncing notification ${notification.id}", e)
+            return SyncResult.RETRY
+        }
+    }
+
+    /**
+     * Sync result enum for notification sync operations.
+     *
+     * **Phase 4 Update**: FAILED renamed to ABANDONED to match NotificationSyncStateEntity states
+     */
+    private enum class SyncResult {
+        SUCCESS,    // Notification synced successfully (syncStatus='synced')
+        RETRY,      // Retryable error (network, 401, 404, 429, 5xx) - will retry with exponential backoff
+        ABANDONED   // Permanent failure (400, 403) or max retries exceeded
+    }
+
+    /**
+     * Trigger LRU cleanup if threshold exceeded (T124)
+     *
+     * **Triggers**:
+     * - Notification count > 1000
+     * - Database size > 50 MB
+     *
+     * **Cleanup Logic**:
+     * - Deletes least recently accessed notifications (ORDER BY lastAccessedAt ASC)
+     * - Never deletes unsynced notifications (syncStatus != 'synced')
+     * - Target: Keep ~800 notifications (delete 200)
+     */
+    private suspend fun triggerCleanupIfNeeded() {
+        try {
+            // Get current notification count
+            val count = database.notificationDao().getCount()
+            Log.d(TAG, "Current notification count: $count")
+
+            // Check count threshold
+            if (count > 1000) {
+                val deleteCount = count - 800 // Keep ~800 notifications
+                Log.i(TAG, "Notification count ($count) exceeds threshold (1000), deleting $deleteCount oldest notifications")
+
+                val deleted = database.notificationDao().deleteOldNotifications(deleteCount)
+                Log.i(TAG, "LRU cleanup deleted $deleted notifications (count-based)")
+                return
+            }
+
+            // Check database size threshold (50 MB)
+            val dbSize = database.notificationDao().getDatabaseSize()
+            val dbSizeMB = dbSize / (1024 * 1024)
+            Log.d(TAG, "Current database size: ${dbSizeMB}MB")
+
+            if (dbSizeMB > 50) {
+                // Delete 20% of notifications
+                val deleteCount = (count * 0.2).toInt()
+                Log.i(TAG, "Database size (${dbSizeMB}MB) exceeds threshold (50MB), deleting $deleteCount oldest notifications")
+
+                val deleted = database.notificationDao().deleteOldNotifications(deleteCount)
+                Log.i(TAG, "LRU cleanup deleted $deleted notifications (size-based)")
+            }
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Error during LRU cleanup", e)
+            // Don't fail sync if cleanup fails
+        }
+    }
+}

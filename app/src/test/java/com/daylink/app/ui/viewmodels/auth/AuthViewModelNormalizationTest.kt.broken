@@ -1,0 +1,213 @@
+package com.daylink.app.ui.viewmodels.auth
+
+import com.daylink.app.data.config.UrlValidator
+import com.daylink.app.data.config.ValidationResult
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * T021: Unit tests for URL normalization in UrlValidator (used by AuthViewModel.validateBackendUrl())
+ *
+ * Tests:
+ * - URL with single trailing slash → normalized to no trailing slash
+ * - URL with multiple trailing slashes → normalized to no trailing slash
+ * - URL without trailing slash → unchanged
+ * - Lowercase domain conversion
+ * - Preserve port numbers
+ * - Preserve protocol (http/https)
+ *
+ * Addresses spec.md:L71 trailing slash edge case
+ */
+class AuthViewModelNormalizationTest {
+
+    private val urlValidator = UrlValidator()
+
+    @Test
+    fun `UrlValidator normalizes URL with single trailing slash`() {
+        // Given: URL with single trailing slash
+        val urlWithSlash = "http://192.168.1.100:8000/"
+
+        // When: validating URL (in debug mode to allow private IPs)
+        val result = urlValidator.validate(urlWithSlash, isProductionBuild = false)
+
+        // Then: normalized URL should not have trailing slash
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals("http://192.168.1.100:8000", normalizedUrl, "URL should have trailing slash removed")
+    }
+
+    @Test
+    fun `UrlValidator normalizes URL with multiple trailing slashes`() {
+        // Given: URL with multiple trailing slashes
+        val urlWithSlashes = "http://192.168.1.100:8000///"
+
+        // When: validating URL (in debug mode to allow private IPs)
+        val result = urlValidator.validate(urlWithSlashes, isProductionBuild = false)
+
+        // Then: normalized URL should have all trailing slashes removed
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals("http://192.168.1.100:8000", normalizedUrl, "URL should have all trailing slashes removed")
+    }
+
+    @Test
+    fun `UrlValidator leaves URL without trailing slash unchanged`() {
+        // Given: URL without trailing slash
+        val urlNoSlash = "http://192.168.1.100:8000"
+
+        // When: validating URL (in debug mode to allow private IPs)
+        val result = urlValidator.validate(urlNoSlash, isProductionBuild = false)
+
+        // Then: URL should remain unchanged
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals(urlNoSlash, normalizedUrl, "URL without trailing slash should remain unchanged")
+    }
+
+    @Test
+    fun `UrlValidator converts domain to lowercase`() {
+        // Given: URL with uppercase domain
+        val urlUppercase = "http://SERVER.EXAMPLE.COM:8000"
+
+        // When: validating URL (public domain is allowed)
+        val result = urlValidator.validate(urlUppercase, isProductionBuild = true)
+
+        // Then: domain should be converted to lowercase
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals("http://server.example.com:8000", normalizedUrl, "Domain should be converted to lowercase")
+    }
+
+    @Test
+    fun `UrlValidator preserves port numbers`() {
+        // Given: URL with custom port
+        val urlWithPort = "http://192.168.1.100:9000/"
+
+        // When: validating URL (in debug mode to allow private IPs)
+        val result = urlValidator.validate(urlWithPort, isProductionBuild = false)
+
+        // Then: port should be preserved in normalized URL
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals("http://192.168.1.100:9000", normalizedUrl, "Port number should be preserved")
+        assertTrue(normalizedUrl.contains(":9000"), "Port 9000 should be present in normalized URL")
+    }
+
+    @Test
+    fun `UrlValidator preserves http protocol`() {
+        // Given: URL with http protocol
+        val httpUrl = "http://192.168.1.100:8000/"
+
+        // When: validating URL (in debug mode to allow private IPs)
+        val result = urlValidator.validate(httpUrl, isProductionBuild = false)
+
+        // Then: http protocol should be preserved
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertTrue(normalizedUrl.startsWith("http://"), "HTTP protocol should be preserved")
+        assertEquals("http://192.168.1.100:8000", normalizedUrl)
+    }
+
+    @Test
+    fun `UrlValidator preserves https protocol`() {
+        // Given: URL with https protocol
+        val httpsUrl = "https://api.example.com:8000/"
+
+        // When: validating URL (public domain is allowed)
+        val result = urlValidator.validate(httpsUrl, isProductionBuild = true)
+
+        // Then: https protocol should be preserved
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertTrue(normalizedUrl.startsWith("https://"), "HTTPS protocol should be preserved")
+        assertEquals("https://api.example.com:8000", normalizedUrl)
+    }
+
+    @Test
+    fun `UrlValidator normalizes complex URL correctly`() {
+        // Given: URL with uppercase, trailing slashes, and port
+        val complexUrl = "HTTP://SERVER.EXAMPLE.COM:8000///"
+
+        // When: validating URL (public domain is allowed)
+        val result = urlValidator.validate(complexUrl, isProductionBuild = true)
+
+        // Then: all normalizations should be applied
+        assertTrue(result is ValidationResult.Valid, "URL should be valid, got: $result")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals("http://server.example.com:8000", normalizedUrl, "Complex URL should be fully normalized")
+    }
+
+    @Test
+    fun `UrlValidator normalizes IP address with trailing slash`() {
+        // Given: IP address URL with trailing slash
+        val ipUrl = "http://10.0.2.2:8000/"
+
+        // When: validating URL (in debug mode to allow private IPs)
+        val result = urlValidator.validate(ipUrl, isProductionBuild = false)
+
+        // Then: trailing slash should be removed from IP URL
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals("http://10.0.2.2:8000", normalizedUrl, "IP URL should have trailing slash removed")
+    }
+
+    @Test
+    fun `UrlValidator handles URL with path segments correctly`() {
+        // Given: URL with path segments and trailing slash
+        val urlWithPath = "http://api.example.com:8000/api/"
+
+        // When: validating URL (public domain is allowed)
+        val result = urlValidator.validate(urlWithPath, isProductionBuild = true)
+
+        // Then: trailing slash removed but path preserved
+        assertTrue(result is ValidationResult.Valid, "URL should be valid")
+        val normalizedUrl = (result as ValidationResult.Valid).normalizedUrl
+        assertEquals("http://api.example.com:8000/api", normalizedUrl, "Path should be preserved without trailing slash")
+    }
+
+    @Test
+    fun `UrlValidator normalization is idempotent`() {
+        // Given: URL that needs normalization
+        val originalUrl = "HTTP://SERVER.COM:8000//"
+
+        // When: validating twice (public domain is allowed)
+        val firstResult = urlValidator.validate(originalUrl, isProductionBuild = true)
+        assertTrue(firstResult is ValidationResult.Valid, "First validation should succeed, got: $firstResult")
+        val firstNormalized = (firstResult as ValidationResult.Valid).normalizedUrl
+
+        val secondResult = urlValidator.validate(firstNormalized, isProductionBuild = true)
+        assertTrue(secondResult is ValidationResult.Valid, "Second validation should succeed, got: $secondResult")
+        val secondNormalized = (secondResult as ValidationResult.Valid).normalizedUrl
+
+        // Then: both should produce the same normalized result
+        assertEquals("http://server.com:8000", firstNormalized)
+        assertEquals("http://server.com:8000", secondNormalized)
+        assertEquals(firstNormalized, secondNormalized, "Normalization should be idempotent")
+    }
+
+    @Test
+    fun `UrlValidator detects localhost URLs`() {
+        // Given: localhost URL (blocked in production)
+        val localhostUrl = "http://localhost:8000"
+
+        // When: validating URL in production mode
+        val result = urlValidator.validate(localhostUrl, isProductionBuild = true)
+
+        // Then: should return InvalidFormat with localhost error
+        assertTrue(result is ValidationResult.InvalidFormat, "Localhost URLs should be invalid in production")
+        assertTrue((result as ValidationResult.InvalidFormat).message.contains("localhost", ignoreCase = true))
+    }
+
+    @Test
+    fun `UrlValidator detects missing protocol`() {
+        // Given: URL without protocol
+        val urlNoProtocol = "192.168.1.100:8000"
+
+        // When: validating URL
+        val result = urlValidator.validate(urlNoProtocol)
+
+        // Then: should return InvalidFormat
+        assertTrue(result is ValidationResult.InvalidFormat, "URL without protocol should be invalid")
+    }
+}

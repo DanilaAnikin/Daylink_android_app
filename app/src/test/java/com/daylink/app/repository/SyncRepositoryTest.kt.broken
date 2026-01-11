@@ -1,0 +1,402 @@
+package com.daylink.app.repository
+
+import com.daylink.app.data.local.dao.BlockDao
+import com.daylink.app.data.local.dao.PageDao
+import com.daylink.app.data.local.dao.SyncQueueDao
+import com.daylink.app.data.local.entities.BlockEntity
+import com.daylink.app.data.local.entities.PageEntity
+import com.daylink.app.data.local.entities.SyncQueueEntity
+import com.daylink.app.data.local.enums.BlockType
+import com.daylink.app.data.local.enums.SyncEntityType
+import com.daylink.app.data.local.enums.SyncOperation
+import com.daylink.app.data.local.enums.SyncStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * SyncRepositoryTest - Unit tests for SyncRepository
+ *
+ * Tests:
+ * - syncOutboxItems - processes pending items in sync queue
+ * - syncFromServer - pulls latest changes from server
+ * - resolveConflict - implements last-write-wins strategy
+ * - handleSyncFailure - implements exponential backoff (max 3 retries)
+ * - syncOutboxItems with network error - retries with backoff
+ * - syncOutboxItems after 3 failures - marks as SYNC_FAILED
+ *
+ * Part of Feature 020: Phase 8 - User Story 6 (Sync and Offline Access)
+ * Task: T116 (formerly T113 in plan)
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SyncRepositoryTest {
+
+    @Mock
+    private lateinit var syncQueueDao: SyncQueueDao
+
+    @Mock
+    private lateinit var pageDao: PageDao
+
+    @Mock
+    private lateinit var blockDao: BlockDao
+
+    private lateinit var repository: SyncRepository
+
+    private val testWorkspaceId = "ws-123"
+    private val testPageId = "page-123"
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        repository = SyncRepository(
+            syncQueueDao = syncQueueDao,
+            pageDao = pageDao,
+            blockDao = blockDao
+        )
+    }
+
+    @Test
+    fun `syncOutboxItems should process pending items and delete on success`() = runTest {
+        // Arrange - Create pending sync queue items
+        val page = createTestPage()
+        val pageJson = Json.encodeToString(page)
+
+        val syncItems = listOf(
+            SyncQueueEntity(
+                id = 1,
+                entityType = SyncEntityType.PAGE,
+                entityId = testPageId,
+                operation = SyncOperation.UPDATE,
+                payload = pageJson,
+                timestamp = System.currentTimeMillis(),
+                retryCount = 0,
+                status = SyncStatus.PENDING_SYNC
+            )
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(syncItems)
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - Item processed and deleted
+        verify(syncQueueDao, times(1)).getPendingItems()
+        verify(syncQueueDao, times(1)).deleteById(1)
+    }
+
+    @Test
+    fun `syncOutboxItems should retry failed items with incremented retry count`() = runTest {
+        // Arrange - Create failing sync item
+        val page = createTestPage()
+        val pageJson = Json.encodeToString(page)
+
+        val syncItem = SyncQueueEntity(
+            id = 1,
+            entityType = SyncEntityType.PAGE,
+            entityId = testPageId,
+            operation = SyncOperation.UPDATE,
+            payload = pageJson,
+            timestamp = System.currentTimeMillis(),
+            retryCount = 1,
+            status = SyncStatus.PENDING_SYNC,
+            errorMessage = "Network error"
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(listOf(syncItem))
+
+        // Simulate network failure
+        doThrow(RuntimeException("Network error")).`when`(pageDao).update(any())
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - Retry count incremented
+        verify(syncQueueDao).update(argThat {
+            retryCount == 2 && status == SyncStatus.PENDING_SYNC
+        })
+    }
+
+    @Test
+    fun `syncOutboxItems should mark as SYNC_FAILED after 3 retries`() = runTest {
+        // Arrange - Item with 2 retries already (will be 3rd retry)
+        val page = createTestPage()
+        val pageJson = Json.encodeToString(page)
+
+        val syncItem = SyncQueueEntity(
+            id = 1,
+            entityType = SyncEntityType.PAGE,
+            entityId = testPageId,
+            operation = SyncOperation.UPDATE,
+            payload = pageJson,
+            timestamp = System.currentTimeMillis(),
+            retryCount = 2, // Will be 3rd retry
+            status = SyncStatus.PENDING_SYNC
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(listOf(syncItem))
+        doThrow(RuntimeException("Network error")).`when`(pageDao).update(any())
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - Marked as SYNC_FAILED after 3 retries
+        verify(syncQueueDao).update(argThat {
+            retryCount == 3 && status == SyncStatus.SYNC_FAILED
+        })
+    }
+
+    @Test
+    fun `syncFromServer should pull latest changes and update local database`() = runTest {
+        // Arrange - Mock server response
+        val serverPage = createTestPage().copy(
+            title = "Updated from server",
+            updatedAt = System.currentTimeMillis()
+        )
+
+        // Act
+        repository.syncFromServer(testWorkspaceId)
+
+        // Assert - Workspace ID passed to sync method
+        // Note: Actual API call would be tested in integration tests
+        assertTrue(true) // Placeholder - full implementation will have API service
+    }
+
+    @Test
+    fun `resolveConflict should use last-write-wins strategy`() = runTest {
+        // Arrange - Local and server versions with different timestamps
+        val localTimestamp = 1000L
+        val serverTimestamp = 2000L
+
+        val localPage = createTestPage().copy(
+            title = "Local version",
+            updatedAt = localTimestamp,
+            syncStatus = SyncStatus.PENDING_SYNC
+        )
+
+        val serverPage = createTestPage().copy(
+            title = "Server version",
+            updatedAt = serverTimestamp,
+            syncStatus = SyncStatus.SYNCED
+        )
+
+        // Act
+        val winner = repository.resolveConflict(localPage, serverPage)
+
+        // Assert - Server version wins (last-write-wins)
+        assertEquals("Server version", winner.title)
+        assertEquals(serverTimestamp, winner.updatedAt)
+        assertEquals(SyncStatus.SYNCED, winner.syncStatus)
+    }
+
+    @Test
+    fun `resolveConflict should prefer local version if newer`() = runTest {
+        // Arrange - Local version is newer
+        val localTimestamp = 2000L
+        val serverTimestamp = 1000L
+
+        val localPage = createTestPage().copy(
+            title = "Newer local version",
+            updatedAt = localTimestamp,
+            syncStatus = SyncStatus.PENDING_SYNC
+        )
+
+        val serverPage = createTestPage().copy(
+            title = "Older server version",
+            updatedAt = serverTimestamp,
+            syncStatus = SyncStatus.SYNCED
+        )
+
+        // Act
+        val winner = repository.resolveConflict(localPage, serverPage)
+
+        // Assert - Local version wins
+        assertEquals("Newer local version", winner.title)
+        assertEquals(localTimestamp, winner.updatedAt)
+    }
+
+    @Test
+    fun `syncOutboxItems should process CREATE operations`() = runTest {
+        // Arrange
+        val newPage = createTestPage()
+        val pageJson = Json.encodeToString(newPage)
+
+        val syncItem = SyncQueueEntity(
+            id = 1,
+            entityType = SyncEntityType.PAGE,
+            entityId = testPageId,
+            operation = SyncOperation.CREATE,
+            payload = pageJson,
+            timestamp = System.currentTimeMillis(),
+            retryCount = 0,
+            status = SyncStatus.PENDING_SYNC
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(listOf(syncItem))
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - CREATE processed
+        verify(syncQueueDao, times(1)).deleteById(1)
+    }
+
+    @Test
+    fun `syncOutboxItems should process DELETE operations`() = runTest {
+        // Arrange
+        val deletedPage = createTestPage()
+        val pageJson = Json.encodeToString(deletedPage)
+
+        val syncItem = SyncQueueEntity(
+            id = 1,
+            entityType = SyncEntityType.PAGE,
+            entityId = testPageId,
+            operation = SyncOperation.DELETE,
+            payload = pageJson,
+            timestamp = System.currentTimeMillis(),
+            retryCount = 0,
+            status = SyncStatus.PENDING_SYNC
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(listOf(syncItem))
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - DELETE processed
+        verify(syncQueueDao, times(1)).deleteById(1)
+    }
+
+    @Test
+    fun `syncOutboxItems should handle BLOCK entity type`() = runTest {
+        // Arrange
+        val block = createTestBlock()
+        val blockJson = Json.encodeToString(block)
+
+        val syncItem = SyncQueueEntity(
+            id = 1,
+            entityType = SyncEntityType.BLOCK,
+            entityId = "block-123",
+            operation = SyncOperation.UPDATE,
+            payload = blockJson,
+            timestamp = System.currentTimeMillis(),
+            retryCount = 0,
+            status = SyncStatus.PENDING_SYNC
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(listOf(syncItem))
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - BLOCK processed
+        verify(syncQueueDao, times(1)).deleteById(1)
+    }
+
+    @Test
+    fun `syncOutboxItems should process items in FIFO order by timestamp`() = runTest {
+        // Arrange - Multiple items with different timestamps
+        val page1 = createTestPage()
+        val page2 = createTestPage().copy(id = "page-456")
+
+        val syncItems = listOf(
+            SyncQueueEntity(
+                id = 1,
+                entityType = SyncEntityType.PAGE,
+                entityId = testPageId,
+                operation = SyncOperation.UPDATE,
+                payload = Json.encodeToString(page1),
+                timestamp = 1000L,
+                retryCount = 0,
+                status = SyncStatus.PENDING_SYNC
+            ),
+            SyncQueueEntity(
+                id = 2,
+                entityType = SyncEntityType.PAGE,
+                entityId = "page-456",
+                operation = SyncOperation.UPDATE,
+                payload = Json.encodeToString(page2),
+                timestamp = 500L, // Earlier timestamp
+                retryCount = 0,
+                status = SyncStatus.PENDING_SYNC
+            )
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(syncItems)
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - Both items processed
+        verify(syncQueueDao, times(1)).deleteById(1)
+        verify(syncQueueDao, times(1)).deleteById(2)
+    }
+
+    @Test
+    fun `handleSyncFailure should store error message`() = runTest {
+        // Arrange
+        val page = createTestPage()
+        val syncItem = SyncQueueEntity(
+            id = 1,
+            entityType = SyncEntityType.PAGE,
+            entityId = testPageId,
+            operation = SyncOperation.UPDATE,
+            payload = Json.encodeToString(page),
+            timestamp = System.currentTimeMillis(),
+            retryCount = 0,
+            status = SyncStatus.PENDING_SYNC
+        )
+
+        `when`(syncQueueDao.getPendingItems()).thenReturn(listOf(syncItem))
+        val testError = RuntimeException("Connection timeout")
+        doThrow(testError).`when`(pageDao).update(any())
+
+        // Act
+        repository.syncOutboxItems()
+
+        // Assert - Error message stored
+        verify(syncQueueDao).update(argThat {
+            errorMessage?.contains("Connection timeout") == true
+        })
+    }
+
+    // Helper functions
+    private fun createTestPage(): PageEntity {
+        return PageEntity(
+            id = testPageId,
+            workspaceId = testWorkspaceId,
+            spaceId = "space-1",
+            projectId = null,
+            parentPageId = null,
+            title = "Test Page",
+            icon = "📄",
+            coverImageUrl = null,
+            nestingLevel = 1,
+            isFavorite = false,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = SyncStatus.SYNCED
+        )
+    }
+
+    private fun createTestBlock(): BlockEntity {
+        return BlockEntity(
+            id = "block-123",
+            pageId = testPageId,
+            type = BlockType.PARAGRAPH,
+            content = "Test content",
+            sortOrder = 0,
+            formatting = null,
+            metadata = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+}

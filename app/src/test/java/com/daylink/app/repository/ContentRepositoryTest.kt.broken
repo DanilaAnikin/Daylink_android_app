@@ -1,0 +1,346 @@
+package com.daylink.app.repository
+
+import com.daylink.app.data.local.dao.BlockDao
+import com.daylink.app.data.local.dao.PageDao
+import com.daylink.app.data.local.entities.BlockEntity
+import com.daylink.app.data.local.entities.PageEntity
+import com.daylink.app.data.local.enums.BlockType
+import com.daylink.app.data.local.enums.SyncStatus
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.*
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * ContentRepositoryTest - Unit tests for ContentRepository
+ *
+ * Tests:
+ * - createBlock - creates new block in database
+ * - updateBlock - updates block with cache invalidation
+ * - deleteBlock - removes block from database
+ * - reorderBlocks - updates sortOrder for all affected blocks
+ * - getBlocksByPage - returns blocks ordered by sortOrder with LIMIT 200
+ * - LRU cache behavior - 20 pages max
+ * - Auto-save queue - debounces repository calls
+ *
+ * Part of Feature 020: Phase 5 - User Story 3 (View and Edit Page Content)
+ * Task: T061
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ContentRepositoryTest {
+
+    @Mock
+    private lateinit var blockDao: BlockDao
+
+    @Mock
+    private lateinit var pageDao: PageDao
+
+    private lateinit var repository: ContentRepository
+
+    private val testPageId = "page-123"
+    private val testWorkspaceId = "ws-123"
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        repository = ContentRepository(blockDao, pageDao)
+    }
+
+    @Test
+    fun `createBlock should insert block into database`() = runTest {
+        // Arrange
+        val newBlock = createTestBlock("block-1", 0, BlockType.PARAGRAPH, "New content")
+
+        // Act
+        repository.createBlock(newBlock)
+
+        // Assert
+        verify(blockDao, times(1)).insert(newBlock)
+    }
+
+    @Test
+    fun `updateBlock should update block in database and invalidate cache`() = runTest {
+        // Arrange
+        val originalBlock = createTestBlock("block-1", 0, BlockType.PARAGRAPH, "Original")
+        val updatedBlock = originalBlock.copy(
+            content = "Updated content",
+            updatedAt = System.currentTimeMillis()
+        )
+
+        // Populate cache first
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200))
+            .thenReturn(flowOf(listOf(originalBlock)))
+        repository.getBlocksByPage(testPageId).first()
+
+        // Act - Update block
+        repository.updateBlock(updatedBlock)
+
+        // Assert - Block updated in database
+        verify(blockDao, times(1)).update(updatedBlock)
+
+        // Assert - Cache should be invalidated (next read goes to DB)
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200))
+            .thenReturn(flowOf(listOf(updatedBlock)))
+        val blocks = repository.getBlocksByPage(testPageId).first()
+        assertEquals("Updated content", blocks[0].content)
+    }
+
+    @Test
+    fun `deleteBlock should remove block from database`() = runTest {
+        // Arrange
+        val blockId = "block-1"
+
+        // Act
+        repository.deleteBlock(blockId)
+
+        // Assert
+        verify(blockDao, times(1)).delete(blockId)
+    }
+
+    @Test
+    fun `reorderBlocks should update sortOrder for all blocks`() = runTest {
+        // Arrange
+        val blocks = listOf(
+            createTestBlock("block-1", 0, BlockType.PARAGRAPH, "First"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second"),
+            createTestBlock("block-3", 2, BlockType.PARAGRAPH, "Third")
+        )
+        val reorderedBlocks = listOf(
+            blocks[2].copy(sortOrder = 0), // Third -> First
+            blocks[0].copy(sortOrder = 1), // First -> Second
+            blocks[1].copy(sortOrder = 2)  // Second -> Third
+        )
+
+        // Act
+        repository.reorderBlocks(testPageId, reorderedBlocks)
+
+        // Assert - All blocks updated with new sortOrder
+        verify(blockDao, times(3)).update(any())
+        verify(blockDao).update(argThat { id == "block-3" && sortOrder == 0 })
+        verify(blockDao).update(argThat { id == "block-1" && sortOrder == 1 })
+        verify(blockDao).update(argThat { id == "block-2" && sortOrder == 2 })
+    }
+
+    @Test
+    fun `getBlocksByPage should return blocks ordered by sortOrder with LIMIT 200`() = runTest {
+        // Arrange
+        val blocks = listOf(
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second"),
+            createTestBlock("block-1", 0, BlockType.HEADING_1, "First"),
+            createTestBlock("block-3", 2, BlockType.BULLET_LIST, "Third")
+        )
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200)).thenReturn(flowOf(blocks))
+
+        // Act
+        val result = repository.getBlocksByPage(testPageId).first()
+
+        // Assert - Blocks returned in order
+        assertEquals(3, result.size)
+        verify(blockDao, times(1)).getBlocksByPage(testPageId, limit = 200)
+    }
+
+    @Test
+    fun `getBlocksByPage should use LRU cache for repeated calls`() = runTest {
+        // Arrange
+        val blocks = listOf(createTestBlock("block-1", 0, BlockType.PARAGRAPH, "Content"))
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200)).thenReturn(flowOf(blocks))
+
+        // Act - First call (cache miss)
+        repository.getBlocksByPage(testPageId).first()
+
+        // Act - Second call (cache hit)
+        repository.getBlocksByPage(testPageId).first()
+
+        // Act - Third call (cache hit)
+        repository.getBlocksByPage(testPageId).first()
+
+        // Assert - DAO called only once (subsequent calls served from cache)
+        verify(blockDao, times(1)).getBlocksByPage(testPageId, limit = 200)
+    }
+
+    @Test
+    fun `LRU cache should evict oldest entry when exceeding 20 pages`() = runTest {
+        // Arrange - Load 21 different pages to exceed cache size
+        for (i in 1..21) {
+            val pageId = "page-$i"
+            val blocks = listOf(createTestBlock("block-$i", 0, BlockType.PARAGRAPH, "Content $i"))
+            `when`(blockDao.getBlocksByPage(pageId, limit = 200)).thenReturn(flowOf(blocks))
+            repository.getBlocksByPage(pageId).first()
+        }
+
+        // Act - Access first page again (should be evicted from cache)
+        repository.getBlocksByPage("page-1").first()
+
+        // Assert - First page accessed twice (initial + after eviction)
+        verify(blockDao, times(2)).getBlocksByPage("page-1", limit = 200)
+
+        // Assert - Last page (page-21) accessed once (still in cache)
+        verify(blockDao, times(1)).getBlocksByPage("page-21", limit = 200)
+    }
+
+    @Test
+    fun `getPageById should return page details`() = runTest {
+        // Arrange
+        val mockPage = createTestPage()
+        `when`(pageDao.getById(testPageId)).thenReturn(flowOf(mockPage))
+
+        // Act
+        val result = repository.getPageById(testPageId).first()
+
+        // Assert
+        assertNotNull(result)
+        assertEquals("Test Page", result?.title)
+        assertEquals("📄", result?.icon)
+        verify(pageDao, times(1)).getById(testPageId)
+    }
+
+    @Test
+    fun `updatePage should update page in database`() = runTest {
+        // Arrange
+        val page = createTestPage()
+        val updatedPage = page.copy(title = "Updated Title")
+
+        // Act
+        repository.updatePage(updatedPage)
+
+        // Assert
+        verify(pageDao, times(1)).update(updatedPage)
+    }
+
+    @Test
+    fun `createBlock with existing sortOrder should shift subsequent blocks`() = runTest {
+        // Arrange
+        val existingBlocks = listOf(
+            createTestBlock("block-1", 0, BlockType.PARAGRAPH, "First"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second")
+        )
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200))
+            .thenReturn(flowOf(existingBlocks))
+
+        val newBlock = createTestBlock("block-3", 1, BlockType.BULLET_LIST, "Inserted")
+
+        // Act
+        repository.createBlock(newBlock)
+
+        // Assert - New block inserted
+        verify(blockDao, times(1)).insert(newBlock)
+    }
+
+    @Test
+    fun `deleteBlock should update sortOrder of subsequent blocks`() = runTest {
+        // Arrange
+        val blocks = listOf(
+            createTestBlock("block-1", 0, BlockType.PARAGRAPH, "First"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second"),
+            createTestBlock("block-3", 2, BlockType.PARAGRAPH, "Third")
+        )
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200))
+            .thenReturn(flowOf(blocks))
+
+        // Act - Delete middle block
+        repository.deleteBlock("block-2")
+
+        // Assert - Block deleted
+        verify(blockDao, times(1)).delete("block-2")
+    }
+
+    @Test
+    fun `cache invalidation should clear page from cache on update`() = runTest {
+        // Arrange
+        val originalBlocks = listOf(createTestBlock("block-1", 0, BlockType.PARAGRAPH, "Original"))
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200))
+            .thenReturn(flowOf(originalBlocks))
+
+        // Load page into cache
+        repository.getBlocksByPage(testPageId).first()
+        verify(blockDao, times(1)).getBlocksByPage(testPageId, limit = 200)
+
+        // Act - Update a block (should invalidate cache)
+        val updatedBlock = originalBlocks[0].copy(content = "Updated")
+        repository.updateBlock(updatedBlock)
+
+        // Load page again
+        `when`(blockDao.getBlocksByPage(testPageId, limit = 200))
+            .thenReturn(flowOf(listOf(updatedBlock)))
+        val blocks = repository.getBlocksByPage(testPageId).first()
+
+        // Assert - Cache miss after invalidation (DAO called twice total)
+        verify(blockDao, times(2)).getBlocksByPage(testPageId, limit = 200)
+        assertEquals("Updated", blocks[0].content)
+    }
+
+    @Test
+    fun `getMaxSortOrder should return highest sortOrder for page`() = runTest {
+        // Arrange
+        `when`(blockDao.getMaxSortOrder(testPageId)).thenReturn(5)
+
+        // Act
+        val maxSortOrder = repository.getMaxSortOrder(testPageId)
+
+        // Assert
+        assertEquals(5, maxSortOrder)
+        verify(blockDao, times(1)).getMaxSortOrder(testPageId)
+    }
+
+    @Test
+    fun `bulk update should update multiple blocks efficiently`() = runTest {
+        // Arrange
+        val blocks = listOf(
+            createTestBlock("block-1", 0, BlockType.PARAGRAPH, "First"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second"),
+            createTestBlock("block-3", 2, BlockType.PARAGRAPH, "Third")
+        )
+
+        // Act
+        repository.bulkUpdateBlocks(blocks)
+
+        // Assert - All blocks updated
+        verify(blockDao, times(3)).update(any())
+    }
+
+    // Helper functions
+    private fun createTestBlock(
+        id: String,
+        sortOrder: Int,
+        type: BlockType,
+        content: String
+    ): BlockEntity {
+        return BlockEntity(
+            id = id,
+            pageId = testPageId,
+            type = type,
+            content = content,
+            sortOrder = sortOrder,
+            formatting = null,
+            metadata = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun createTestPage(): PageEntity {
+        return PageEntity(
+            id = testPageId,
+            workspaceId = testWorkspaceId,
+            spaceId = "space-1",
+            projectId = null,
+            parentPageId = null,
+            title = "Test Page",
+            icon = "📄",
+            coverImageUrl = null,
+            nestingLevel = 1,
+            isFavorite = false,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = SyncStatus.SYNCED
+        )
+    }
+}

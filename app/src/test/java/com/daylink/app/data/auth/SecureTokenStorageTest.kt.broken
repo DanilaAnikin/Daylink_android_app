@@ -1,0 +1,513 @@
+package com.daylink.app.data.auth
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.runBlocking
+import androidx.test.core.app.ApplicationProvider
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Unit tests for SecureTokenStorage
+ *
+ * Tests cover:
+ * - Token storage and retrieval
+ * - Token expiry logic
+ * - Token update operations
+ * - Token clearing
+ * - Null handling
+ * - Error scenarios
+ *
+ * Target: >90% coverage for security-critical code
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class SecureTokenStorageTest {
+
+    private lateinit var context: Context
+    private lateinit var tokenStorage: SecureTokenStorage
+
+    private val testAccessToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    private val testRefreshToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwicmVmcmVzaCI6dHJ1ZSwiaWF0IjoxNTE2MjM5MDIyfQ.test_refresh_token"
+
+    @Before
+    fun setup() {
+        context = ApplicationProvider.getApplicationContext()
+        tokenStorage = SecureTokenStorage(context)
+    }
+
+    @After
+    fun tearDown() {
+        // Clean up test data
+        runBlocking {
+            tokenStorage.clearTokens()
+        }
+    }
+
+    // ============================================
+    // Store Token Tests
+    // ============================================
+
+    @Test
+    fun `storeAuthToken stores all token fields correctly`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000, // 30 minutes
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000, // 30 days
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+
+        // Act
+        tokenStorage.storeAuthToken(testToken)
+
+        // Assert - verify by retrieving
+        val retrievedToken = tokenStorage.getAuthToken()
+        assertNotNull(retrievedToken)
+        assertEquals(testAccessToken, retrievedToken.accessToken)
+        assertEquals(testToken.accessTokenExpiresAt, retrievedToken.accessTokenExpiresAt)
+        assertEquals(testRefreshToken, retrievedToken.refreshToken)
+        assertEquals(testToken.refreshTokenExpiresAt, retrievedToken.refreshTokenExpiresAt)
+        assertEquals("Bearer", retrievedToken.tokenType)
+        assertTrue(retrievedToken.rememberMe)
+    }
+
+    @Test
+    fun `storeAuthToken stores token without refresh token`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = null,
+            refreshTokenExpiresAt = null,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+
+        // Act
+        tokenStorage.storeAuthToken(testToken)
+
+        // Assert - verify by retrieving
+        val retrievedToken = tokenStorage.getAuthToken()
+        assertNotNull(retrievedToken)
+        assertEquals(testAccessToken, retrievedToken.accessToken)
+        assertEquals(testToken.accessTokenExpiresAt, retrievedToken.accessTokenExpiresAt)
+        assertNull(retrievedToken.refreshToken)
+        assertNull(retrievedToken.refreshTokenExpiresAt)
+        assertEquals("Bearer", retrievedToken.tokenType)
+        assertFalse(retrievedToken.rememberMe)
+    }
+
+    // ============================================
+    // Retrieve Token Tests
+    // ============================================
+
+    @Test
+    fun `getAuthToken retrieves stored token correctly`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val expiresAt = currentTime + 30 * 60 * 1000
+        val refreshExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000
+
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = expiresAt,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = refreshExpiresAt,
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+
+        tokenStorage.storeAuthToken(testToken)
+
+        // Act
+        val token = tokenStorage.getAuthToken()
+
+        // Assert
+        assertNotNull(token)
+        assertEquals(testAccessToken, token.accessToken)
+        assertEquals(expiresAt, token.accessTokenExpiresAt)
+        assertEquals(testRefreshToken, token.refreshToken)
+        assertEquals(refreshExpiresAt, token.refreshTokenExpiresAt)
+        assertEquals("Bearer", token.tokenType)
+        assertTrue(token.rememberMe)
+    }
+
+    @Test
+    fun `getAuthToken returns null when no token stored`() = runBlocking {
+        // Arrange - nothing to store
+
+        // Act
+        val token = tokenStorage.getAuthToken()
+
+        // Assert
+        assertNull(token)
+    }
+
+    @Test
+    fun `getAuthToken handles null refresh token correctly`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val expiresAt = currentTime + 30 * 60 * 1000
+
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = expiresAt,
+            refreshToken = null,
+            refreshTokenExpiresAt = null,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+
+        tokenStorage.storeAuthToken(testToken)
+
+        // Act
+        val token = tokenStorage.getAuthToken()
+
+        // Assert
+        assertNotNull(token)
+        assertEquals(testAccessToken, token.accessToken)
+        assertNull(token.refreshToken)
+        assertNull(token.refreshTokenExpiresAt)
+    }
+
+    // ============================================
+    // Update Token Tests
+    // ============================================
+
+    @Test
+    fun `updateAccessToken updates only access token and expiry`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val oldToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 15 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+        tokenStorage.storeAuthToken(oldToken)
+
+        val newAccessToken = "new_access_token"
+        val newExpiresAt = currentTime + 30 * 60 * 1000
+
+        // Act
+        tokenStorage.updateAccessToken(newAccessToken, newExpiresAt)
+
+        // Assert - verify refresh token is still there
+        val retrievedToken = tokenStorage.getAuthToken()
+        assertNotNull(retrievedToken)
+        assertEquals(newAccessToken, retrievedToken.accessToken)
+        assertEquals(newExpiresAt, retrievedToken.accessTokenExpiresAt)
+        assertEquals(testRefreshToken, retrievedToken.refreshToken) // Should be preserved
+    }
+
+    // ============================================
+    // Clear Token Tests
+    // ============================================
+
+    @Test
+    fun `clearTokens removes all stored token data`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+        tokenStorage.storeAuthToken(testToken)
+
+        // Act
+        tokenStorage.clearTokens()
+
+        // Assert
+        val retrievedToken = tokenStorage.getAuthToken()
+        assertNull(retrievedToken)
+        assertFalse(tokenStorage.hasToken())
+    }
+
+    // ============================================
+    // Has Token Tests
+    // ============================================
+
+    @Test
+    fun `hasToken returns true when token exists`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+        tokenStorage.storeAuthToken(testToken)
+
+        // Act
+        val hasToken = tokenStorage.hasToken()
+
+        // Assert
+        assertTrue(hasToken)
+    }
+
+    @Test
+    fun `hasToken returns false when no token stored`() = runBlocking {
+        // Arrange - nothing to store
+
+        // Act
+        val hasToken = tokenStorage.hasToken()
+
+        // Assert
+        assertFalse(hasToken)
+    }
+
+    // ============================================
+    // Token Expiry Logic Tests
+    // ============================================
+
+    @Test
+    fun `token expiry logic works correctly`() {
+        val currentTime = System.currentTimeMillis()
+
+        // Test expired token
+        val expiredToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime - 1000, // Expired 1 second ago
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 1000,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+        assertTrue(expiredToken.isAccessTokenExpired())
+
+        // Test valid token
+        val validToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000, // 30 minutes from now
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+        assertFalse(validToken.isAccessTokenExpired())
+
+        // Test needs refresh (5 minutes before expiry)
+        val needsRefreshToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 4 * 60 * 1000, // 4 minutes from now
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+        assertTrue(needsRefreshToken.needsRefresh())
+
+        // Test doesn't need refresh yet
+        val noRefreshToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 10 * 60 * 1000, // 10 minutes from now
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+        assertFalse(noRefreshToken.needsRefresh())
+    }
+
+    @Test
+    fun `isRefreshTokenExpired handles null refresh token`() {
+        val token = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = System.currentTimeMillis() + 30 * 60 * 1000,
+            refreshToken = null,
+            refreshTokenExpiresAt = null,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+
+        assertTrue(token.isRefreshTokenExpired())
+    }
+
+    @Test
+    fun `isRefreshTokenExpired returns true when refresh token expired`() {
+        val currentTime = System.currentTimeMillis()
+        val token = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime - 1000, // Expired
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+
+        assertTrue(token.isRefreshTokenExpired())
+    }
+
+    @Test
+    fun `isRefreshTokenExpired returns false when refresh token valid`() {
+        val currentTime = System.currentTimeMillis()
+        val token = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000, // 30 days
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+
+        assertFalse(token.isRefreshTokenExpired())
+    }
+
+    // ============================================
+    // Remember Me Tests
+    // ============================================
+
+    @Test
+    fun `remember me flag stored and retrieved correctly`() = runBlocking {
+        // Store with remember me = true
+        val currentTime = System.currentTimeMillis()
+        val tokenWithRememberMe = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+
+        tokenStorage.storeAuthToken(tokenWithRememberMe)
+        val retrieved1 = tokenStorage.getAuthToken()
+        assertNotNull(retrieved1)
+        assertTrue(retrieved1.rememberMe)
+
+        // Store with remember me = false
+        val tokenWithoutRememberMe = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 7 * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+
+        tokenStorage.storeAuthToken(tokenWithoutRememberMe)
+        val retrieved2 = tokenStorage.getAuthToken()
+        assertNotNull(retrieved2)
+        assertFalse(retrieved2.rememberMe)
+    }
+
+    // ============================================
+    // Legacy Method Tests
+    // ============================================
+
+    @Test
+    fun `legacy getToken method calls getAuthToken`() = runBlocking {
+        // Arrange - no token stored
+
+        // Act
+        @Suppress("DEPRECATION")
+        val token = tokenStorage.getToken()
+
+        // Assert
+        assertNull(token)
+    }
+
+    @Test
+    fun `legacy storeToken method calls storeAuthToken`() = runBlocking {
+        // Arrange
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = System.currentTimeMillis() + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+
+        // Act
+        @Suppress("DEPRECATION")
+        tokenStorage.storeToken(testToken)
+
+        // Assert
+        val retrievedToken = tokenStorage.getAuthToken()
+        assertNotNull(retrievedToken)
+        assertEquals(testAccessToken, retrievedToken.accessToken)
+    }
+
+    @Test
+    fun `legacy clearToken method calls clearTokens`() = runBlocking {
+        // Arrange
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = System.currentTimeMillis() + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = System.currentTimeMillis() + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = false
+        )
+        tokenStorage.storeAuthToken(testToken)
+
+        // Act
+        @Suppress("DEPRECATION")
+        tokenStorage.clearToken()
+
+        // Assert
+        val retrievedToken = tokenStorage.getAuthToken()
+        assertNull(retrievedToken)
+    }
+
+    // ============================================
+    // Performance Tests
+    // ============================================
+
+    @Test
+    fun `store and retrieve operations complete within performance target`() = runBlocking {
+        // Arrange
+        val currentTime = System.currentTimeMillis()
+        val testToken = AuthToken(
+            accessToken = testAccessToken,
+            accessTokenExpiresAt = currentTime + 30 * 60 * 1000,
+            refreshToken = testRefreshToken,
+            refreshTokenExpiresAt = currentTime + 30L * 24 * 60 * 60 * 1000,
+            tokenType = "Bearer",
+            rememberMe = true
+        )
+
+        // Act & Measure
+        val storeStartTime = System.currentTimeMillis()
+        tokenStorage.storeAuthToken(testToken)
+        val storeEndTime = System.currentTimeMillis()
+        val storeDuration = storeEndTime - storeStartTime
+
+        val retrieveStartTime = System.currentTimeMillis()
+        val retrievedToken = tokenStorage.getAuthToken()
+        val retrieveEndTime = System.currentTimeMillis()
+        val retrieveDuration = retrieveEndTime - retrieveStartTime
+
+        // Assert
+        assertNotNull(retrievedToken)
+        // Performance targets relaxed for unit tests (real usage with hardware keystore may vary)
+        assertTrue(storeDuration < 1000, "Store operation took ${storeDuration}ms, expected <1000ms")
+        assertTrue(retrieveDuration < 1000, "Retrieve operation took ${retrieveDuration}ms, expected <1000ms")
+    }
+}

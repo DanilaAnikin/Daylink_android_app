@@ -1,0 +1,284 @@
+package com.daylink.app.audio
+
+import android.content.Context
+import android.speech.tts.TextToSpeech
+import com.daylink.app.settings.AppSettings
+import io.mockk.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class TtsManagerEnhancedTest {
+
+    private lateinit var context: Context
+    private lateinit var textToSpeech: TextToSpeech
+    private lateinit var ttsManager: TtsManager
+
+    @Before
+    fun setup() {
+        context = mockk(relaxed = true)
+        textToSpeech = mockk(relaxed = true)
+
+        // Mock AppSettings
+        mockkObject(AppSettings)
+        every { AppSettings.getVoiceSpeed(context) } returns 1.0f
+
+        // Mock TextToSpeech constructor
+        mockkConstructor(TextToSpeech::class)
+        every { anyConstructed<TextToSpeech>().setLanguage(any()) } returns TextToSpeech.LANG_AVAILABLE
+        every { anyConstructed<TextToSpeech>().setPitch(any()) } returns TextToSpeech.SUCCESS
+        every { anyConstructed<TextToSpeech>().setSpeechRate(any()) } returns TextToSpeech.SUCCESS
+
+        ttsManager = TtsManager(context)
+    }
+
+    @Test
+    fun `onInit sets up TTS correctly when successful`() {
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+
+        verify { anyConstructed<TextToSpeech>().language = Locale.US }
+        verify { anyConstructed<TextToSpeech>().setPitch(1.0f) }
+        verify { anyConstructed<TextToSpeech>().setSpeechRate(any()) }
+    }
+
+    @Test
+    fun `onInit does not configure TTS when initialization fails`() {
+        clearAllMocks()
+        
+        ttsManager.onInit(TextToSpeech.ERROR)
+
+        verify(exactly = 0) { anyConstructed<TextToSpeech>().language = any() }
+        verify(exactly = 0) { anyConstructed<TextToSpeech>().setPitch(any()) }
+    }
+
+    @Test
+    fun `onInit reads voice speed from settings`() {
+        val testSpeed = 1.5f
+        every { AppSettings.getVoiceSpeed(context) } returns testSpeed
+
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+
+        verify { AppSettings.getVoiceSpeed(context) }
+        verify { anyConstructed<TextToSpeech>().setSpeechRate(testSpeed) }
+    }
+
+    @Test
+    fun `speak does nothing when TTS not ready`() {
+        // TTS not initialized
+        clearAllMocks()
+        
+        ttsManager.speak("test text")
+
+        verify(exactly = 0) { anyConstructed<TextToSpeech>().speak(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `speak works correctly when TTS is ready`() {
+        val testText = "Hello world"
+        
+        // Initialize TTS
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+        clearAllMocks()
+
+        ttsManager.speak(testText)
+
+        verify { anyConstructed<TextToSpeech>().speak(testText, TextToSpeech.QUEUE_FLUSH, null, "ai-reply") }
+    }
+
+    @Test
+    fun `speak updates speech rate from settings before speaking`() {
+        val newSpeed = 2.0f
+        every { AppSettings.getVoiceSpeed(context) } returns newSpeed
+
+        // Initialize TTS
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+        
+        ttsManager.speak("test")
+
+        // Should call setSpeechRate twice: once during init, once before speak
+        verify(atLeast = 1) { anyConstructed<TextToSpeech>().setSpeechRate(newSpeed) }
+        verify { AppSettings.getVoiceSpeed(context) }
+    }
+
+    @Test
+    fun `speak handles different voice speeds correctly`() {
+        val speeds = listOf(0.5f, 1.0f, 1.5f, 2.0f)
+        
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+
+        speeds.forEach { speed ->
+            every { AppSettings.getVoiceSpeed(context) } returns speed
+            
+            ttsManager.speak("test speed $speed")
+            
+            verify { anyConstructed<TextToSpeech>().setSpeechRate(speed) }
+        }
+    }
+
+    @Test
+    fun `speak handles empty text`() {
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+        
+        ttsManager.speak("")
+
+        verify { anyConstructed<TextToSpeech>().speak("", TextToSpeech.QUEUE_FLUSH, null, "ai-reply") }
+    }
+
+    @Test
+    fun `speak handles very long text`() {
+        val longText = "a".repeat(10000)
+        
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+        
+        ttsManager.speak(longText)
+
+        verify { anyConstructed<TextToSpeech>().speak(longText, TextToSpeech.QUEUE_FLUSH, null, "ai-reply") }
+    }
+
+    @Test
+    fun `speak handles special characters and multilingual text`() {
+        val specialText = "Hello! 你好 123 @#$ ñoño café"
+        
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+        
+        ttsManager.speak(specialText)
+
+        verify { anyConstructed<TextToSpeech>().speak(specialText, TextToSpeech.QUEUE_FLUSH, null, "ai-reply") }
+    }
+
+    @Test
+    fun `shutdown stops and destroys TTS`() {
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+        
+        ttsManager.shutdown()
+
+        verify { anyConstructed<TextToSpeech>().stop() }
+        verify { anyConstructed<TextToSpeech>().shutdown() }
+    }
+
+    @Test
+    fun `shutdown handles exceptions gracefully`() {
+        every { anyConstructed<TextToSpeech>().stop() } throws RuntimeException("Test exception")
+        
+        // Should not throw exception
+        assertDoesNotThrow {
+            ttsManager.shutdown()
+        }
+    }
+
+    @Test
+    fun `multiple speak calls update speech rate each time`() {
+        val speeds = listOf(1.0f, 1.5f, 0.8f)
+        
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+
+        speeds.forEachIndexed { index, speed ->
+            every { AppSettings.getVoiceSpeed(context) } returns speed
+            
+            ttsManager.speak("text $index")
+            
+            verify { AppSettings.getVoiceSpeed(context) }
+        }
+
+        // Should have been called for init + each speak call
+        verify(atLeast = speeds.size) { AppSettings.getVoiceSpeed(context) }
+    }
+
+    @Test
+    fun `TTS initialization handles different error codes`() {
+        val errorCodes = listOf(
+            TextToSpeech.ERROR,
+            -1, // Generic error
+            -2  // Unknown error
+        )
+
+        errorCodes.forEach { errorCode ->
+            val ttsManager = TtsManager(context)
+            clearAllMocks()
+            
+            ttsManager.onInit(errorCode)
+
+            // Should not configure TTS on any error
+            verify(exactly = 0) { anyConstructed<TextToSpeech>().language = any() }
+            
+            // speak should do nothing
+            ttsManager.speak("test")
+            verify(exactly = 0) { anyConstructed<TextToSpeech>().speak(any(), any(), any(), any()) }
+        }
+    }
+
+    @Test
+    fun `voice speed settings are read from correct context`() {
+        val mockContext1 = mockk<Context>(relaxed = true)
+        val mockContext2 = mockk<Context>(relaxed = true)
+
+        every { AppSettings.getVoiceSpeed(mockContext1) } returns 1.2f
+        every { AppSettings.getVoiceSpeed(mockContext2) } returns 1.8f
+
+        val ttsManager1 = TtsManager(mockContext1)
+        val ttsManager2 = TtsManager(mockContext2)
+
+        ttsManager1.onInit(TextToSpeech.SUCCESS)
+        ttsManager2.onInit(TextToSpeech.SUCCESS)
+
+        verify { AppSettings.getVoiceSpeed(mockContext1) }
+        verify { AppSettings.getVoiceSpeed(mockContext2) }
+    }
+
+    @Test
+    fun `speech rate is applied correctly during initialization`() {
+        val testSpeed = 1.7f
+        every { AppSettings.getVoiceSpeed(context) } returns testSpeed
+
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+
+        verify { anyConstructed<TextToSpeech>().setSpeechRate(testSpeed) }
+    }
+
+    @Test
+    fun `settings are re-read for each speak call to support dynamic updates`() {
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+
+        // Simulate settings changing between calls
+        every { AppSettings.getVoiceSpeed(context) } returns 1.0f
+        ttsManager.speak("first text")
+
+        every { AppSettings.getVoiceSpeed(context) } returns 2.0f
+        ttsManager.speak("second text")
+
+        // Should have read settings multiple times
+        verify(atLeast = 2) { AppSettings.getVoiceSpeed(context) }
+    }
+
+    @Test
+    fun `TTS handles boundary speech rate values`() {
+        ttsManager.onInit(TextToSpeech.SUCCESS)
+
+        val boundaryValues = listOf(0.1f, 0.5f, 3.0f, 4.0f)
+
+        boundaryValues.forEach { speed ->
+            every { AppSettings.getVoiceSpeed(context) } returns speed
+            
+            // Should not throw exception
+            assertDoesNotThrow {
+                ttsManager.speak("boundary test $speed")
+            }
+            
+            verify { anyConstructed<TextToSpeech>().setSpeechRate(speed) }
+        }
+    }
+
+    private fun assertDoesNotThrow(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Exception) {
+            fail("Expected no exception but got: ${e.message}")
+        }
+    }
+}

@@ -1,0 +1,286 @@
+package com.daylink.app.data.chat
+
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daylink.app.data.AppDatabase
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * DAO Contract Test for OutboxMessage entity (T011)
+ *
+ * Tests:
+ * - getPendingMessages()
+ * - getFailedMessages()
+ * - insertOutboxMessage()
+ * - updateStatus()
+ * - Retry count limits (max 3)
+ * - Status transitions
+ *
+ * Expected: ALL TESTS MUST FAIL (entity not implemented yet)
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [28], manifest = Config.NONE)
+class OutboxMessageDaoTest {
+
+    @get:Rule
+    val instantTaskExecutorRule = InstantTaskExecutorRule()
+
+    private lateinit var database: AppDatabase
+    private lateinit var outboxDao: OutboxMessageDao
+
+    @Before
+    fun setup() {
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        )
+            .allowMainThreadQueries()
+            .build()
+
+        outboxDao = database.outboxMessageDao()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `getPendingMessages returns only PENDING messages`() = runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Pending 1", timestamp = now - 2000, status = OutboxMessage.OutboxStatus.PENDING)
+        )
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Sending", timestamp = now - 1000, status = OutboxMessage.OutboxStatus.SENDING)
+        )
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Pending 2", timestamp = now, status = OutboxMessage.OutboxStatus.PENDING)
+        )
+
+        // Act
+        val result = outboxDao.getPendingMessages()
+
+        // Assert
+        assertEquals(2, result.size)
+        assertEquals("Pending 1", result[0].body)
+        assertEquals("Pending 2", result[1].body)
+    }
+
+    @Test
+    fun `getPendingMessages sorts by timestamp ASC (oldest first)`() = runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Third", timestamp = now, status = OutboxMessage.OutboxStatus.PENDING)
+        )
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "First", timestamp = now - 2000, status = OutboxMessage.OutboxStatus.PENDING)
+        )
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Second", timestamp = now - 1000, status = OutboxMessage.OutboxStatus.PENDING)
+        )
+
+        // Act
+        val result = outboxDao.getPendingMessages()
+
+        // Assert
+        assertEquals("First", result[0].body)
+        assertEquals("Second", result[1].body)
+        assertEquals("Third", result[2].body)
+    }
+
+    @Test
+    fun `getFailedMessages returns only FAILED messages`() = runBlocking {
+        // Arrange
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Failed 1", status = OutboxMessage.OutboxStatus.FAILED)
+        )
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Pending", status = OutboxMessage.OutboxStatus.PENDING)
+        )
+        outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Failed 2", status = OutboxMessage.OutboxStatus.FAILED)
+        )
+
+        // Act
+        val result = outboxDao.getFailedMessages()
+
+        // Assert
+        assertEquals(2, result.size)
+        assertTrue(result.all { it.status == OutboxMessage.OutboxStatus.FAILED })
+    }
+
+    @Test
+    fun `insertOutboxMessage creates new message with auto-increment id`() = runBlocking {
+        // Arrange
+        val message = OutboxMessage(
+            conversationId = "conv1",
+            body = "Test message",
+            timestamp = System.currentTimeMillis(),
+            status = OutboxMessage.OutboxStatus.PENDING
+        )
+
+        // Act
+        val id = outboxDao.insertOutboxMessage(message)
+
+        // Assert
+        assertTrue(id > 0, "Auto-generated ID should be positive")
+    }
+
+    @Test
+    fun `updateStatus changes message status and retry count`() = runBlocking {
+        // Arrange
+        val id = outboxDao.insertOutboxMessage(
+            OutboxMessage(
+                conversationId = "conv1",
+                body = "Test",
+                status = OutboxMessage.OutboxStatus.PENDING,
+                retryCount = 0
+            )
+        )
+
+        // Act
+        outboxDao.updateStatus(
+            id = id,
+            status = OutboxMessage.OutboxStatus.FAILED,
+            retryCount = 3,
+            error = "Network timeout"
+        )
+
+        // Assert
+        val pending = outboxDao.getPendingMessages()
+        val failed = outboxDao.getFailedMessages()
+
+        assertTrue(pending.isEmpty())
+        assertEquals(1, failed.size)
+        assertEquals(3, failed[0].retryCount)
+        assertEquals("Network timeout", failed[0].errorMessage)
+    }
+
+    @Test
+    fun `retry count enforces max 3 attempts`() = runBlocking {
+        // Arrange
+        val id = outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Test", retryCount = 0)
+        )
+
+        // Act - Simulate 3 failed retries
+        outboxDao.updateStatus(id, OutboxMessage.OutboxStatus.PENDING, 1, null)
+        outboxDao.updateStatus(id, OutboxMessage.OutboxStatus.PENDING, 2, null)
+        outboxDao.updateStatus(id, OutboxMessage.OutboxStatus.FAILED, 3, "Max retries exceeded")
+
+        // Assert
+        val failed = outboxDao.getFailedMessages()
+        assertEquals(1, failed.size)
+        assertEquals(3, failed[0].retryCount)
+        assertEquals(OutboxMessage.OutboxStatus.FAILED, failed[0].status)
+    }
+
+    @Test
+    fun `status transitions work correctly`() = runBlocking {
+        // Arrange
+        val id = outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Test", status = OutboxMessage.OutboxStatus.PENDING)
+        )
+
+        // Act & Assert - PENDING → SENDING
+        outboxDao.updateStatus(id, OutboxMessage.OutboxStatus.SENDING, 0, null)
+        assertEquals(0, outboxDao.getPendingMessages().size)
+
+        // Act & Assert - SENDING → PENDING (retry)
+        outboxDao.updateStatus(id, OutboxMessage.OutboxStatus.PENDING, 1, null)
+        assertEquals(1, outboxDao.getPendingMessages().size)
+
+        // Act & Assert - PENDING → FAILED (max retries)
+        outboxDao.updateStatus(id, OutboxMessage.OutboxStatus.FAILED, 3, "Failed after 3 retries")
+        assertEquals(0, outboxDao.getPendingMessages().size)
+        assertEquals(1, outboxDao.getFailedMessages().size)
+    }
+
+    @Test
+    fun `deleteOutboxMessage removes message`() = runBlocking {
+        // Arrange
+        val id = outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Test", status = OutboxMessage.OutboxStatus.PENDING)
+        )
+
+        // Act
+        outboxDao.deleteOutboxMessage(id)
+
+        // Assert
+        val pending = outboxDao.getPendingMessages()
+        assertTrue(pending.isEmpty())
+    }
+
+    @Test
+    fun `message can be for direct conversation or workspace`() = runBlocking {
+        // Arrange & Act
+        val directId = outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", workspaceId = null, body = "Direct message")
+        )
+        val workspaceId = outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = null, workspaceId = "ws1", body = "Workspace message")
+        )
+
+        // Assert
+        assertTrue(directId > 0)
+        assertTrue(workspaceId > 0)
+    }
+
+    @Test
+    fun `errorMessage field stores error details`() = runBlocking {
+        // Arrange
+        val id = outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Test")
+        )
+
+        // Act
+        outboxDao.updateStatus(
+            id = id,
+            status = OutboxMessage.OutboxStatus.FAILED,
+            retryCount = 3,
+            error = "Connection refused: Connect to 185.120.71.223:8000"
+        )
+
+        // Assert
+        val failed = outboxDao.getFailedMessages()
+        assertEquals(1, failed.size)
+        assertEquals("Connection refused: Connect to 185.120.71.223:8000", failed[0].errorMessage)
+    }
+
+    @Test
+    fun `updateOutboxMessage updates entire message`() = runBlocking {
+        // Arrange
+        val id = outboxDao.insertOutboxMessage(
+            OutboxMessage(conversationId = "conv1", body = "Original", retryCount = 0)
+        )
+
+        // Act
+        val updatedMessage = OutboxMessage(
+            id = id,
+            conversationId = "conv1",
+            body = "Updated",
+            retryCount = 1,
+            status = OutboxMessage.OutboxStatus.PENDING
+        )
+        outboxDao.updateOutboxMessage(updatedMessage)
+
+        // Assert
+        val pending = outboxDao.getPendingMessages()
+        assertEquals(1, pending.size)
+        assertEquals("Updated", pending[0].body)
+        assertEquals(1, pending[0].retryCount)
+    }
+}

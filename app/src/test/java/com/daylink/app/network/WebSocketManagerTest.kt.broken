@@ -1,0 +1,531 @@
+package com.daylink.app.network
+
+import com.google.gson.Gson
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+
+/**
+ * WebSocket integration tests for WebSocketManager
+ *
+ * Tests connection state management, message parsing, reconnection logic, and error handling.
+ *
+ * Connection States:
+ * - Disconnected: Initial state or after permanent failure
+ * - Connecting: WebSocket connection in progress
+ * - Connected: Successfully connected, receiving messages
+ * - Reconnecting: Connection dropped, attempting reconnect
+ * - Failed: Max reconnection attempts (5) exceeded
+ *
+ * WebSocket Events (from backend):
+ * - new_message: Real-time message delivery
+ * - message_read: Read receipt update
+ * - typing_indicator: User is typing notification
+ * - connection_ack: Server acknowledgment of connection
+ *
+ * Reconnection Logic:
+ * - Exponential backoff: 1s, 2s, 4s, 8s, max 30s
+ * - Max 5 reconnection attempts
+ * - After 5 failures, emit Failed state with "Connection failed. Tap to retry." message
+ * - Manual retry available via user tap action
+ *
+ * TDD Approach: These tests are written BEFORE implementation (T025)
+ * Expected: All tests FAIL until WebSocketManager is implemented
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class WebSocketManagerTest {
+
+    private lateinit var mockWebServer: MockWebServer
+    private lateinit var testScope: TestScope
+    private lateinit var okHttpClient: OkHttpClient
+    private lateinit var webSocketManager: WebSocketManager
+    private lateinit var gson: Gson
+
+    @Before
+    fun setup() {
+        mockWebServer = MockWebServer()
+        mockWebServer.start()
+
+        testScope = TestScope()
+        gson = Gson()
+
+        okHttpClient = OkHttpClient.Builder()
+            .connectTimeout(1, TimeUnit.SECONDS)
+            .readTimeout(1, TimeUnit.SECONDS)
+            .writeTimeout(1, TimeUnit.SECONDS)
+            .build()
+
+        webSocketManager = WebSocketManager(
+            okHttpClient = okHttpClient,
+            coroutineScope = testScope,
+            gson = gson
+        )
+    }
+
+    @After
+    fun tearDown() {
+        webSocketManager.disconnect()
+        mockWebServer.shutdown()
+    }
+
+    // ========== Connection State Transitions ==========
+
+    @Test
+    fun `initial state is Disconnected`() = runTest {
+        val initialState = webSocketManager.connectionState.first()
+        assertEquals(WebSocketManager.ConnectionState.Disconnected, initialState)
+    }
+
+    @Test
+    fun `connect() transitions Disconnected to Connecting to Connected`() = runTest {
+        // Given: WebSocket server ready to accept connection
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+
+        // When: Connect to WebSocket
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceUntilIdle()
+
+        // Then: State transitions to Connected
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(
+            currentState == WebSocketManager.ConnectionState.Connecting ||
+            currentState == WebSocketManager.ConnectionState.Connected
+        )
+    }
+
+    @Test
+    fun `connection failure transitions to Reconnecting state`() = runTest {
+        // Given: WebSocket server that immediately fails
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+
+        // When: Attempt to connect
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(100)
+
+        // Then: State should be Reconnecting
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(
+            currentState is WebSocketManager.ConnectionState.Reconnecting ||
+            currentState == WebSocketManager.ConnectionState.Connecting
+        )
+    }
+
+    @Test
+    fun `successful reconnection transitions Reconnecting to Connected`() = runTest {
+        // Given: Server fails first, succeeds second attempt
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        // Second connection succeeds (MockWebServer automatically handles WebSocket upgrades)
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+        )
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+
+        // When: Connect and wait for reconnection
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        // Advance time to trigger reconnection (1s backoff)
+        testScope.testScheduler.advanceTimeBy(1500)
+
+        // Then: State should eventually be Connected
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(
+            currentState == WebSocketManager.ConnectionState.Connected ||
+            currentState is WebSocketManager.ConnectionState.Reconnecting
+        )
+    }
+
+    @Test
+    fun `5 failed reconnection attempts transition to Failed state`() = runTest {
+        // Given: Server always fails
+        repeat(6) {
+            mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+
+        // When: Attempt to connect
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        // Advance time through all reconnection attempts
+        // Backoff: 1s, 2s, 4s, 8s, 16s (capped at 30s)
+        testScope.testScheduler.advanceTimeBy(1000)  // Attempt 1
+        testScope.testScheduler.advanceTimeBy(2000)  // Attempt 2
+        testScope.testScheduler.advanceTimeBy(4000)  // Attempt 3
+        testScope.testScheduler.advanceTimeBy(8000)  // Attempt 4
+        testScope.testScheduler.advanceTimeBy(16000) // Attempt 5
+
+        // Then: State should be Failed with error message
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(currentState is WebSocketManager.ConnectionState.Failed)
+
+        if (currentState is WebSocketManager.ConnectionState.Failed) {
+            assertEquals("Connection failed. Tap to retry.", currentState.message)
+        }
+    }
+
+    @Test
+    fun `manual retry after Failed state resets reconnection attempts`() = runTest {
+        // Given: WebSocketManager in Failed state
+        repeat(6) {
+            mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        // Fail all 5 attempts
+        testScope.testScheduler.advanceTimeBy(35000)
+
+        assertEquals(WebSocketManager.ConnectionState.Failed::class, webSocketManager.connectionState.value::class)
+
+        // Now enqueue successful connection
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+        )
+
+        // When: Manual retry
+        webSocketManager.retryConnection()
+
+        testScope.testScheduler.advanceTimeBy(2000)
+
+        // Then: State should transition to Connected
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(
+            currentState == WebSocketManager.ConnectionState.Connected ||
+            currentState == WebSocketManager.ConnectionState.Connecting
+        )
+    }
+
+    @Test
+    fun `disconnect() transitions to Disconnected state`() = runTest {
+        // Given: Connected WebSocket
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+        )
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(1000)
+
+        // When: Disconnect
+        webSocketManager.disconnect()
+
+        testScope.testScheduler.advanceUntilIdle()
+
+        // Then: State is Disconnected
+        assertEquals(WebSocketManager.ConnectionState.Disconnected, webSocketManager.connectionState.value)
+    }
+
+    // ========== Message Parsing ==========
+
+    @Test
+    fun `parse new_message event from WebSocket`() = runTest {
+        // Given: Connected WebSocket
+        val messageJson = """
+            {
+                "type": "new_message",
+                "message": {
+                    "id": "msg-uuid-1",
+                    "thread_id": "thread-uuid-1",
+                    "sender_id": 2,
+                    "body": "Hello from WebSocket!",
+                    "created_at": "2025-10-05T10:30:00Z",
+                    "mentions": []
+                }
+            }
+        """.trimIndent()
+
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+            .setBody(messageJson)
+        )
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+
+        // When: Connect and receive message
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(1000)
+
+        // Then: new_message event should be parsed (verify in implementation)
+        // This test will fail until T025 implements message parsing
+        assertTrue(true) // Placeholder until WebSocketManager.onMessageReceived is implemented
+    }
+
+    @Test
+    fun `parse message_read event from WebSocket`() = runTest {
+        val readEventJson = """
+            {
+                "type": "message_read",
+                "thread_id": "thread-uuid-1",
+                "user_id": 2,
+                "last_read_message_id": "msg-uuid-100"
+            }
+        """.trimIndent()
+
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+            .setBody(readEventJson)
+        )
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(1000)
+
+        // Verify message_read event parsed (implementation in T025)
+        assertTrue(true) // Placeholder
+    }
+
+    @Test
+    fun `parse typing_indicator event from WebSocket`() = runTest {
+        val typingEventJson = """
+            {
+                "type": "typing_indicator",
+                "thread_id": "thread-uuid-1",
+                "user_id": 2,
+                "is_typing": true
+            }
+        """.trimIndent()
+
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+            .setBody(typingEventJson)
+        )
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(1000)
+
+        // Verify typing_indicator event parsed (implementation in T025)
+        assertTrue(true) // Placeholder
+    }
+
+    @Test
+    fun `parse connection_ack event from WebSocket`() = runTest {
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+        )
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(1000)
+
+        // Verify connection acknowledged (state should be Connected)
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(
+            currentState == WebSocketManager.ConnectionState.Connected ||
+            currentState == WebSocketManager.ConnectionState.Connecting
+        )
+    }
+
+    // ========== Exponential Backoff Reconnection ==========
+
+    @Test
+    fun `reconnection uses exponential backoff - 1s 2s 4s 8s max 30s`() = runTest {
+        // Given: Server always fails
+        repeat(6) {
+            mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        // When: Verify backoff intervals
+        val backoffIntervals = listOf(1000L, 2000L, 4000L, 8000L, 16000L)
+
+        backoffIntervals.forEach { interval ->
+            testScope.testScheduler.advanceTimeBy(interval)
+            // State should be Reconnecting between attempts
+            val state = webSocketManager.connectionState.value
+            assertTrue(
+                state is WebSocketManager.ConnectionState.Reconnecting ||
+                state is WebSocketManager.ConnectionState.Failed
+            )
+        }
+
+        // After all attempts, should be Failed
+        val finalState = webSocketManager.connectionState.value
+        assertTrue(finalState is WebSocketManager.ConnectionState.Failed)
+    }
+
+    @Test
+    fun `max reconnection attempts is 5`() = runTest {
+        // Given: Server fails indefinitely
+        repeat(10) {
+            mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        // When: Advance time through 5+ attempts
+        testScope.testScheduler.advanceTimeBy(50000) // More than enough for 5 attempts
+
+        // Then: Should stop at Failed state (not retry 6th time)
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(currentState is WebSocketManager.ConnectionState.Failed)
+    }
+
+    // ========== Ping/Pong Heartbeat ==========
+
+    @Test
+    fun `sends ping every 30 seconds to keep connection alive`() = runTest {
+        // Given: Connected WebSocket
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+        )
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        // When: Advance time by 30 seconds
+        testScope.testScheduler.advanceTimeBy(30000)
+
+        // Then: Ping should be sent (verify in implementation)
+        // Note: OkHttp handles ping/pong automatically, this test verifies heartbeat logic
+        assertTrue(true) // Placeholder - verify in T025 implementation
+    }
+
+    // ========== Error Message Display ==========
+
+    @Test
+    fun `Failed state includes tap to retry message per FR-004b`() = runTest {
+        // Given: 5 failed connection attempts
+        repeat(6) {
+            mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(35000)
+
+        // Then: Failed state with specific error message
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(currentState is WebSocketManager.ConnectionState.Failed)
+
+        if (currentState is WebSocketManager.ConnectionState.Failed) {
+            assertEquals("Connection failed. Tap to retry.", currentState.message)
+        }
+    }
+
+    @Test
+    fun `tap action triggers manual reconnection attempt`() = runTest {
+        // Given: WebSocketManager in Failed state
+        repeat(6) {
+            mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(35000)
+
+        assertTrue(webSocketManager.connectionState.value is WebSocketManager.ConnectionState.Failed)
+
+        // Enqueue successful connection for retry
+        mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(101)
+            .setHeader("Upgrade", "websocket")
+            .setHeader("Connection", "Upgrade")
+        )
+
+        // When: User taps retry button
+        webSocketManager.retryConnection()
+
+        testScope.testScheduler.advanceTimeBy(2000)
+
+        // Then: Should transition back to Connected
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(
+            currentState == WebSocketManager.ConnectionState.Connected ||
+            currentState == WebSocketManager.ConnectionState.Connecting
+        )
+    }
+
+    @Test
+    fun `error persists until successful reconnection or manual retry`() = runTest {
+        // Given: Failed connection
+        repeat(6) {
+            mockWebServer.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        }
+
+        val wsUrl = mockWebServer.url("/ws/chat").toString().replace("http://", "ws://")
+        webSocketManager.connect(wsUrl, "test-jwt-token")
+
+        testScope.testScheduler.advanceTimeBy(35000)
+
+        val failedState = webSocketManager.connectionState.value
+        assertTrue(failedState is WebSocketManager.ConnectionState.Failed)
+
+        // When: Time passes without retry
+        testScope.testScheduler.advanceTimeBy(60000)
+
+        // Then: State should STILL be Failed (error persists)
+        val currentState = webSocketManager.connectionState.value
+        assertTrue(currentState is WebSocketManager.ConnectionState.Failed)
+    }
+
+    // ========== WebSocket vs Message Retry Separation ==========
+
+    @Test
+    fun `WebSocket reconnection is separate from message delivery retry`() {
+        // NOTE: This is a documentation test clarifying FR-004b
+        //
+        // WebSocket reconnection (5 attempts, exponential backoff):
+        // - Handles network connection drops
+        // - Reconnects WebSocket transport layer
+        // - User sees connection status indicator
+        //
+        // Message delivery retry (3 attempts, handled by Repository layer T029):
+        // - Handles failed message sends
+        // - Uses OutboxMessage queue
+        // - User sees message status (pending/failed)
+        //
+        // These are TWO SEPARATE mechanisms:
+        // 1. WebSocket reconnection: Get the pipe back online
+        // 2. Message retry: Drain the queue through the pipe
+        assertTrue(true) // Pass - this is a documentation test
+    }
+}

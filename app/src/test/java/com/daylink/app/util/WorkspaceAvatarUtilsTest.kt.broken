@@ -1,0 +1,435 @@
+package com.daylink.app.util
+
+import androidx.compose.ui.graphics.Color
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * T022: WorkspaceAvatarUtilsTest.kt - Unit test for WorkspaceAvatarUtils
+ *
+ * Tests the WorkspaceAvatarUtils object for deterministic avatar color generation
+ * and initials extraction from workspace names.
+ *
+ * **CRITICAL**: These tests MUST FAIL initially because WorkspaceAvatarUtils
+ * doesn't exist yet. This is Test-First Development per Constitution - tests
+ * written BEFORE implementation.
+ *
+ * **Test Coverage**:
+ * - getAvatarColor() generates deterministic colors (same name → same color)
+ * - getAvatarColor() uses 8-color Material3 palette
+ * - getAvatarInitials() extracts first 2 characters (uppercase)
+ * - getAvatarInitials() handles edge cases (empty, single char, whitespace)
+ * - Hash collision handling (different names can produce same color)
+ *
+ * **Acceptance Criteria** (User Story 1):
+ * - AC-004: Avatar colors generated deterministically from workspace name
+ * - AC-005: Same workspace name always produces same color across sessions
+ * - AC-006: Initials extracted correctly (2 uppercase characters)
+ *
+ * **Implementation Spec** (from data-model.md):
+ * - Extract first 2 letters of name (uppercase)
+ * - Hash name using String.hashCode().absoluteValue
+ * - Select color from 8-color palette: AVATAR_COLORS[hash % 8]
+ * - Colors: Blue, Green, Orange, Purple, Red, Teal, Pink, Amber (Material3)
+ *
+ * Feature: 019-implement-frontend-workspace
+ * Phase: 3 (User Story 1 - Workspace Switcher Navigation)
+ * Priority: P (Primary - blocking task)
+ */
+class WorkspaceAvatarUtilsTest {
+
+    // ========================================
+    // TEST CASE 1: getAvatarColor() - Deterministic Color Generation
+    // ========================================
+
+    /**
+     * Test Case 1.1: getAvatarColor() generates same color for same workspace name
+     *
+     * Expected: Calling getAvatarColor() multiple times with the same workspace
+     * name should always return the same color (deterministic hashing).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarColor_deterministicForSameName() {
+        // Given: A workspace name
+        val workspaceName = "Marketing Team"
+
+        // When: Get avatar color multiple times
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // Expected: WorkspaceAvatarUtils.getAvatarColor(workspaceName)
+        // val color1 = WorkspaceAvatarUtils.getAvatarColor(workspaceName)
+        // val color2 = WorkspaceAvatarUtils.getAvatarColor(workspaceName)
+        // val color3 = WorkspaceAvatarUtils.getAvatarColor(workspaceName)
+
+        // Then: All calls should return same color
+        // assertEquals("Same name should produce same color", color1, color2)
+        // assertEquals("Same name should produce same color", color2, color3)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 1.2: getAvatarColor() generates different colors for different names
+     *
+     * Expected: Different workspace names should (likely) produce different colors,
+     * though hash collisions are possible with only 8 colors.
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarColor_differentNamesProduceDifferentColors() {
+        // Given: Multiple different workspace names
+        val workspaceNames = listOf(
+            "Marketing Team",
+            "Engineering Team",
+            "Design Team",
+            "Sales Team",
+            "Support Team",
+            "Product Team",
+            "Finance Team",
+            "HR Team"
+        )
+
+        // When: Get avatar colors for all names
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val colors = workspaceNames.map { WorkspaceAvatarUtils.getAvatarColor(it) }
+
+        // Then: At least 2 different colors should be present (unlikely all 8 names hash to same color)
+        // val uniqueColors = colors.toSet()
+        // assertTrue(
+        //     "Different names should produce at least 2 different colors (8 names, 8 color palette)",
+        //     uniqueColors.size >= 2
+        // )
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 1.3: getAvatarColor() uses 8-color Material3 palette
+     *
+     * Expected: Returned colors should be one of the 8 predefined Material3 colors:
+     * Blue, Green, Orange, Purple, Red, Teal, Pink, Amber.
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarColor_uses8ColorPalette() {
+        // Given: Expected 8-color Material3 palette (from data-model.md)
+        val expectedColors = setOf(
+            Color(0xFF2563EB), // Blue
+            Color(0xFF16A34A), // Green
+            Color(0xFFF97316), // Orange
+            Color(0xFF9333EA), // Purple
+            Color(0xFFDC2626), // Red
+            Color(0xFF0D9488), // Teal
+            Color(0xFFDB2777), // Pink
+            Color(0xFFF59E0B)  // Amber
+        )
+
+        // When: Get avatar color for a workspace name
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val workspaceName = "Test Workspace"
+        // val color = WorkspaceAvatarUtils.getAvatarColor(workspaceName)
+
+        // Then: Color should be one of the 8 predefined colors
+        // assertTrue(
+        //     "Color should be from 8-color Material3 palette",
+        //     expectedColors.contains(color)
+        // )
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 1.4: getAvatarColor() consistent across app sessions
+     *
+     * Expected: The hash-based color generation should produce identical results
+     * across different app sessions (no randomness, purely deterministic).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarColor_consistentAcrossSessions() {
+        // Given: A workspace name
+        val workspaceName = "Product Team"
+
+        // When: Simulate multiple "sessions" by calling getAvatarColor() repeatedly
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val colorsAcrossSessions = List(10) {
+        //     WorkspaceAvatarUtils.getAvatarColor(workspaceName)
+        // }
+
+        // Then: All colors should be identical (deterministic hashing)
+        // val uniqueColors = colorsAcrossSessions.toSet()
+        // assertEquals(
+        //     "Color should be consistent across sessions (deterministic)",
+        //     1,
+        //     uniqueColors.size
+        // )
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    // ========================================
+    // TEST CASE 2: getAvatarInitials() - Initials Extraction
+    // ========================================
+
+    /**
+     * Test Case 2.1: getAvatarInitials() extracts first 2 characters (uppercase)
+     *
+     * Expected: For a workspace name like "Marketing Team", should return "MA".
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_extractsFirst2CharsUppercase() {
+        // Given: A workspace name
+        val workspaceName = "Marketing Team"
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should return "MA" (first 2 characters, uppercase)
+        // assertEquals("Should extract first 2 chars uppercase", "MA", initials)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 2.2: getAvatarInitials() handles lowercase input
+     *
+     * Expected: For "engineering team", should return "EN" (uppercase).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_handlesLowercaseInput() {
+        // Given: A lowercase workspace name
+        val workspaceName = "engineering team"
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should return "EN" (uppercase)
+        // assertEquals("Should convert to uppercase", "EN", initials)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 2.3: getAvatarInitials() handles single-character names
+     *
+     * Expected: For "X", should return "X" (single character).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_handlesSingleCharacterName() {
+        // Given: A single-character workspace name
+        val workspaceName = "X"
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should return "X" (single character, uppercase)
+        // assertEquals("Should return single character", "X", initials)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 2.4: getAvatarInitials() handles empty workspace name
+     *
+     * Expected: For empty string, should return "" or "??" (placeholder).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_handlesEmptyName() {
+        // Given: An empty workspace name
+        val workspaceName = ""
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should return "" or "??" (placeholder for empty name)
+        // assertTrue(
+        //     "Should handle empty name gracefully",
+        //     initials == "" || initials == "??"
+        // )
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 2.5: getAvatarInitials() handles names with leading/trailing whitespace
+     *
+     * Expected: For "  Product Team  ", should trim and return "PR".
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_handlesWhitespace() {
+        // Given: A workspace name with whitespace
+        val workspaceName = "  Product Team  "
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should trim whitespace and return "PR"
+        // assertEquals("Should trim whitespace", "PR", initials)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 2.6: getAvatarInitials() handles special characters
+     *
+     * Expected: For "123 Marketing", should return "12" (first 2 chars regardless).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_handlesSpecialCharacters() {
+        // Given: A workspace name with numbers
+        val workspaceName = "123 Marketing"
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should return "12" (first 2 characters)
+        // assertEquals("Should extract first 2 chars including numbers", "12", initials)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 2.7: getAvatarInitials() handles Unicode characters
+     *
+     * Expected: For "Équipe Marketing" (French), should return "ÉQ".
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_handlesUnicode() {
+        // Given: A workspace name with Unicode characters
+        val workspaceName = "Équipe Marketing"
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should return "ÉQ" (Unicode uppercase)
+        // assertEquals("Should handle Unicode characters", "ÉQ", initials)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    // ========================================
+    // TEST CASE 3: Edge Cases & Hash Collisions
+    // ========================================
+
+    /**
+     * Test Case 3.1: Hash collisions are acceptable (8-color palette)
+     *
+     * Expected: With only 8 colors, hash collisions are inevitable. Verify that
+     * collisions don't break determinism (same name still produces same color).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarColor_hashCollisionsAcceptable() {
+        // Given: Generate many workspace names
+        val workspaceNames = (1..100).map { "Workspace $it" }
+
+        // When: Get avatar colors for all names
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val colors = workspaceNames.map { WorkspaceAvatarUtils.getAvatarColor(it) }
+
+        // Then: Should have at most 8 unique colors (palette size)
+        // val uniqueColors = colors.toSet()
+        // assertTrue(
+        //     "Should have at most 8 unique colors (palette constraint)",
+        //     uniqueColors.size <= 8
+        // )
+
+        // And: Each name should consistently produce same color (determinism check)
+        // workspaceNames.forEachIndexed { index, name ->
+        //     val color1 = WorkspaceAvatarUtils.getAvatarColor(name)
+        //     val color2 = WorkspaceAvatarUtils.getAvatarColor(name)
+        //     assertEquals(
+        //         "Workspace '$name' should produce same color consistently",
+        //         color1,
+        //         color2
+        //     )
+        // }
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 3.2: getAvatarColor() handles very long workspace names
+     *
+     * Expected: Long workspace names should still produce valid color from palette.
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarColor_handlesLongNames() {
+        // Given: A very long workspace name
+        val longWorkspaceName = "A".repeat(1000) + " Marketing Team"
+
+        // When: Get avatar color
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val color = WorkspaceAvatarUtils.getAvatarColor(longWorkspaceName)
+
+        // Then: Should return a valid color (no crash, no null)
+        // assertNotNull("Should handle long names without crash", color)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+
+    /**
+     * Test Case 3.3: getAvatarInitials() extracts exactly 2 characters (no more, no less)
+     *
+     * Expected: For "ABCDEFGHIJ", should return "AB" (exactly 2 characters).
+     *
+     * **WILL FAIL**: WorkspaceAvatarUtils class doesn't exist yet.
+     */
+    @Test
+    fun testGetAvatarInitials_exactlyTwoCharacters() {
+        // Given: A long workspace name
+        val workspaceName = "ABCDEFGHIJ"
+
+        // When: Get avatar initials
+        // THIS WILL FAIL - WorkspaceAvatarUtils doesn't exist
+        // val initials = WorkspaceAvatarUtils.getAvatarInitials(workspaceName)
+
+        // Then: Should return exactly 2 characters "AB"
+        // assertEquals("Should extract exactly 2 characters", "AB", initials)
+        // assertEquals("Length should be exactly 2", 2, initials.length)
+
+        // Temporary assertion to make test compile and FAIL
+        fail("WorkspaceAvatarUtils class not implemented yet - test will fail")
+    }
+}

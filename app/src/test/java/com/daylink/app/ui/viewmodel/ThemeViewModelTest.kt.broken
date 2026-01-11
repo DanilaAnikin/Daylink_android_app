@@ -1,0 +1,287 @@
+package com.daylink.app.ui.viewmodel
+
+import android.content.Context
+import app.cash.turbine.test
+import com.daylink.app.settings.AppSettings
+import io.mockk.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ThemeViewModelTest {
+
+    private lateinit var mockContext: Context
+    private lateinit var viewModel: ThemeViewModel
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setup() {
+        Dispatchers.setMain(testDispatcher)
+        mockContext = mockk(relaxed = true)
+
+        // Mock AppSettings
+        mockkObject(AppSettings)
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.SYSTEM
+        every { AppSettings.getMainColor(any()) } returns 0xFF6200EE.toInt()
+        every { AppSettings.setThemeMode(any(), any()) } just Runs
+        every { AppSettings.setMainColor(any(), any()) } just Runs
+
+        viewModel = ThemeViewModel(mockContext)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+        unmockkAll()
+    }
+
+    @Test
+    fun `initial state loads from AppSettings`() = runTest {
+        // Given
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.DARK
+        every { AppSettings.getMainColor(any()) } returns 0xFF4CAF50.toInt()
+
+        // When
+        val vm = ThemeViewModel(mockContext)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then
+        assertEquals(AppSettings.ThemeMode.DARK, vm.themeMode.value)
+        assertEquals(AccentColor.Green, vm.accentColor.value)
+    }
+
+    @Test
+    fun `setThemeMode updates state and persists to AppSettings`() = runTest {
+        viewModel.themeMode.test {
+            // Initial value
+            assertEquals(AppSettings.ThemeMode.SYSTEM, awaitItem())
+
+            // When
+            viewModel.setThemeMode(AppSettings.ThemeMode.DARK)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Then
+            assertEquals(AppSettings.ThemeMode.DARK, awaitItem())
+            verify { AppSettings.setThemeMode(mockContext, AppSettings.ThemeMode.DARK) }
+        }
+    }
+
+    @Test
+    fun `setAccentColor updates state and persists to AppSettings`() = runTest {
+        viewModel.accentColor.test {
+            // Initial value
+            awaitItem() // Skip initial
+
+            // When
+            viewModel.setAccentColor(AccentColor.Orange)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Then
+            assertEquals(AccentColor.Orange, awaitItem())
+            verify { AppSettings.setMainColor(mockContext, 0xFFFFB340.toInt()) }
+        }
+    }
+
+    @Test
+    fun `toggleDarkMode switches between light and dark`() = runTest {
+        // Given
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.LIGHT
+        val vm = ThemeViewModel(mockContext)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        vm.themeMode.test {
+            assertEquals(AppSettings.ThemeMode.LIGHT, awaitItem())
+
+            // When - toggle from LIGHT to DARK
+            vm.toggleDarkMode()
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Then
+            assertEquals(AppSettings.ThemeMode.DARK, awaitItem())
+            verify { AppSettings.setThemeMode(mockContext, AppSettings.ThemeMode.DARK) }
+        }
+    }
+
+    @Test
+    fun `toggleDarkMode from dark to light`() = runTest {
+        // Given
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.DARK
+        val vm = ThemeViewModel(mockContext)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        vm.themeMode.test {
+            assertEquals(AppSettings.ThemeMode.DARK, awaitItem())
+
+            // When
+            vm.toggleDarkMode()
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Then
+            assertEquals(AppSettings.ThemeMode.LIGHT, awaitItem())
+            verify { AppSettings.setThemeMode(mockContext, AppSettings.ThemeMode.LIGHT) }
+        }
+    }
+
+    @Test
+    fun `toggleDarkMode from system to dark`() = runTest {
+        viewModel.themeMode.test {
+            assertEquals(AppSettings.ThemeMode.SYSTEM, awaitItem())
+
+            // When
+            viewModel.toggleDarkMode()
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Then
+            assertEquals(AppSettings.ThemeMode.DARK, awaitItem())
+        }
+    }
+
+    @Test
+    fun `all 8 accent colors can be set`() = runTest {
+        val accentColors = listOf(
+            AccentColor.Blue to 0xFF2E7DEE.toInt(),
+            AccentColor.Green to 0xFF0F7B6C.toInt(),
+            AccentColor.Orange to 0xFFFFB340.toInt(),
+            AccentColor.Red to 0xFFE03E3E.toInt(),
+            AccentColor.Purple to 0xFF9B59B6.toInt(),
+            AccentColor.Teal to 0xFF00B8D4.toInt(),
+            AccentColor.Pink to 0xFFE91E63.toInt(),
+            AccentColor.Indigo to 0xFF3F51B5.toInt()
+        )
+
+        accentColors.forEach { (accent, colorValue) ->
+            // When
+            viewModel.setAccentColor(accent)
+            testDispatcher.scheduler.advanceUntilIdle()
+
+            // Then
+            assertEquals("Accent color should be ${accent.name}", accent, viewModel.accentColor.value)
+            verify { AppSettings.setMainColor(mockContext, colorValue) }
+            clearMocks(AppSettings, answers = false)
+        }
+    }
+
+    @Test
+    fun `isDarkTheme returns true for DARK mode`() = runTest {
+        // Given
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.DARK
+        val vm = ThemeViewModel(mockContext)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then
+        assertTrue(vm.isDarkTheme(isSystemInDarkTheme = false))
+    }
+
+    @Test
+    fun `isDarkTheme returns false for LIGHT mode`() = runTest {
+        // Given
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.LIGHT
+        val vm = ThemeViewModel(mockContext)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then
+        assertFalse(vm.isDarkTheme(isSystemInDarkTheme = true))
+    }
+
+    @Test
+    fun `isDarkTheme follows system theme when mode is SYSTEM`() = runTest {
+        // Given
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.SYSTEM
+        val vm = ThemeViewModel(mockContext)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then
+        assertTrue(vm.isDarkTheme(isSystemInDarkTheme = true))
+        assertFalse(vm.isDarkTheme(isSystemInDarkTheme = false))
+    }
+
+    @Test
+    fun `accent color mapping from int to enum works correctly`() {
+        val colorMappings = mapOf(
+            0xFF2E7DEE.toInt() to AccentColor.Blue,
+            0xFF0F7B6C.toInt() to AccentColor.Green,
+            0xFFFFB340.toInt() to AccentColor.Orange,
+            0xFFE03E3E.toInt() to AccentColor.Red,
+            0xFF9B59B6.toInt() to AccentColor.Purple,
+            0xFF00B8D4.toInt() to AccentColor.Teal,
+            0xFFE91E63.toInt() to AccentColor.Pink,
+            0xFF3F51B5.toInt() to AccentColor.Indigo
+        )
+
+        colorMappings.forEach { (colorInt, expectedAccent) ->
+            // Given
+            every { AppSettings.getMainColor(any()) } returns colorInt
+
+            // When
+            val vm = ThemeViewModel(mockContext)
+
+            // Then
+            assertEquals("Color 0x${colorInt.toString(16)} should map to ${expectedAccent.name}",
+                expectedAccent, vm.accentColor.value)
+        }
+    }
+
+    @Test
+    fun `unknown color defaults to Blue accent`() {
+        // Given
+        every { AppSettings.getMainColor(any()) } returns 0xFF123456.toInt() // Unknown color
+
+        // When
+        val vm = ThemeViewModel(mockContext)
+
+        // Then
+        assertEquals(AccentColor.Blue, vm.accentColor.value)
+    }
+
+    @Test
+    fun `theme persists across app restarts`() = runTest {
+        // Simulate first app launch
+        viewModel.setThemeMode(AppSettings.ThemeMode.DARK)
+        viewModel.setAccentColor(AccentColor.Orange)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        verify { AppSettings.setThemeMode(mockContext, AppSettings.ThemeMode.DARK) }
+        verify { AppSettings.setMainColor(mockContext, 0xFFFFB340.toInt()) }
+
+        // Simulate app restart - create new ViewModel instance
+        every { AppSettings.getThemeMode(any()) } returns AppSettings.ThemeMode.DARK
+        every { AppSettings.getMainColor(any()) } returns 0xFFFFB340.toInt()
+
+        val newViewModel = ThemeViewModel(mockContext)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Then - state should be restored
+        assertEquals(AppSettings.ThemeMode.DARK, newViewModel.themeMode.value)
+        assertEquals(AccentColor.Orange, newViewModel.accentColor.value)
+    }
+
+    @Test
+    fun `multiple rapid theme changes are all persisted`() = runTest {
+        viewModel.themeMode.test {
+            awaitItem() // Skip initial
+
+            // When - rapid changes
+            viewModel.setThemeMode(AppSettings.ThemeMode.LIGHT)
+            testDispatcher.scheduler.advanceUntilIdle()
+            awaitItem()
+
+            viewModel.setThemeMode(AppSettings.ThemeMode.DARK)
+            testDispatcher.scheduler.advanceUntilIdle()
+            awaitItem()
+
+            viewModel.setThemeMode(AppSettings.ThemeMode.SYSTEM)
+            testDispatcher.scheduler.advanceUntilIdle()
+            assertEquals(AppSettings.ThemeMode.SYSTEM, awaitItem())
+
+            // Then - all changes should be persisted
+            verify(exactly = 1) { AppSettings.setThemeMode(mockContext, AppSettings.ThemeMode.LIGHT) }
+            verify(exactly = 1) { AppSettings.setThemeMode(mockContext, AppSettings.ThemeMode.DARK) }
+            verify(exactly = 1) { AppSettings.setThemeMode(mockContext, AppSettings.ThemeMode.SYSTEM) }
+        }
+    }
+}

@@ -1,0 +1,243 @@
+package com.daylink.app.data.chat
+
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daylink.app.data.AppDatabase
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+/**
+ * DAO Contract Test for DirectConversation entity (T005)
+ *
+ * Tests:
+ * - getAllConversations()
+ * - getConversationById()
+ * - getConversationBetweenUsers()
+ * - insertConversation()
+ * - updateLastMessage()
+ * - Flow emissions and sorting by last_message_at DESC
+ *
+ * Expected: ALL TESTS MUST FAIL (entity not implemented yet)
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [28], manifest = Config.NONE)
+class DirectConversationDaoTest {
+
+    @get:Rule
+    val instantTaskExecutorRule = InstantTaskExecutorRule()
+
+    private lateinit var database: AppDatabase
+    private lateinit var directConversationDao: DirectConversationDao
+    private lateinit var userDao: UserDao
+
+    @Before
+    fun setup() {
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        )
+            .allowMainThreadQueries()
+            .build()
+
+        directConversationDao = database.directConversationDao()
+        userDao = database.chatUserDao()
+
+        // Insert test users
+        runBlocking {
+            userDao.insertUsers(listOf(
+                User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true),
+                User(2, "bob", "bob@test.com", "Bob", "Jones", isActive = true),
+                User(3, "charlie", "charlie@test.com", "Charlie", "Brown", isActive = true)
+            ))
+        }
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `getAllConversations returns Flow of conversations`() = runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        val conversations = listOf(
+            DirectConversation(
+                id = "conv1",
+                participant1Id = 1,
+                participant2Id = 2,
+                lastMessageAt = now - 1000,
+                lastMessagePreview = "Hello Bob",
+                createdAt = now - 10000
+            ),
+            DirectConversation(
+                id = "conv2",
+                participant1Id = 1,
+                participant2Id = 3,
+                lastMessageAt = now,
+                lastMessagePreview = "Hi Charlie",
+                createdAt = now - 5000
+            )
+        )
+        conversations.forEach { directConversationDao.insertConversation(it) }
+
+        // Act
+        val result = directConversationDao.getAllConversations().first()
+
+        // Assert
+        assertEquals(2, result.size)
+    }
+
+    @Test
+    fun `getAllConversations sorts by last_message_at DESC`() = runBlocking {
+        // Arrange - Insert conversations with different timestamps
+        val now = System.currentTimeMillis()
+        directConversationDao.insertConversation(
+            DirectConversation("conv1", 1, 2, lastMessageAt = now - 2000, lastMessagePreview = "Old")
+        )
+        directConversationDao.insertConversation(
+            DirectConversation("conv2", 1, 3, lastMessageAt = now, lastMessagePreview = "New")
+        )
+        directConversationDao.insertConversation(
+            DirectConversation("conv3", 2, 3, lastMessageAt = now - 1000, lastMessagePreview = "Middle")
+        )
+
+        // Act
+        val result = directConversationDao.getAllConversations().first()
+
+        // Assert - Most recent first
+        assertEquals("conv2", result[0].id)
+        assertEquals("conv3", result[1].id)
+        assertEquals("conv1", result[2].id)
+    }
+
+    @Test
+    fun `getConversationById returns conversation when exists`() = runBlocking {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            lastMessagePreview = "Test message"
+        )
+        directConversationDao.insertConversation(conversation)
+
+        // Act
+        val result = directConversationDao.getConversationById("conv1")
+
+        // Assert
+        assertNotNull(result)
+        assertEquals("conv1", result.id)
+        assertEquals("Test message", result.lastMessagePreview)
+    }
+
+    @Test
+    fun `getConversationById returns null when not exists`() = runBlocking {
+        // Act
+        val result = directConversationDao.getConversationById("nonexistent")
+
+        // Assert
+        assertNull(result)
+    }
+
+    @Test
+    fun `getConversationBetweenUsers finds conversation regardless of participant order`() = runBlocking {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2
+        )
+        directConversationDao.insertConversation(conversation)
+
+        // Act - Try both orders
+        val result1 = directConversationDao.getConversationBetweenUsers(1, 2)
+        val result2 = directConversationDao.getConversationBetweenUsers(2, 1)
+
+        // Assert - Both should find the same conversation
+        assertNotNull(result1)
+        assertNotNull(result2)
+        assertEquals("conv1", result1.id)
+        assertEquals("conv1", result2.id)
+    }
+
+    @Test
+    fun `getConversationBetweenUsers returns null when no conversation exists`() = runBlocking {
+        // Act
+        val result = directConversationDao.getConversationBetweenUsers(1, 3)
+
+        // Assert
+        assertNull(result)
+    }
+
+    @Test
+    fun `insertConversation creates new conversation`() = runBlocking {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            lastMessagePreview = "Hello"
+        )
+
+        // Act
+        directConversationDao.insertConversation(conversation)
+
+        // Assert
+        val result = directConversationDao.getConversationById("conv1")
+        assertNotNull(result)
+        assertEquals(1, result.participant1Id)
+        assertEquals(2, result.participant2Id)
+    }
+
+    @Test
+    fun `updateLastMessage updates timestamp and preview`() = runBlocking {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            lastMessagePreview = "Old message"
+        )
+        directConversationDao.insertConversation(conversation)
+
+        // Act
+        val newTimestamp = System.currentTimeMillis()
+        directConversationDao.updateLastMessage("conv1", newTimestamp, "New message")
+
+        // Assert
+        val result = directConversationDao.getConversationById("conv1")
+        assertNotNull(result)
+        assertEquals(newTimestamp, result.lastMessageAt)
+        assertEquals("New message", result.lastMessagePreview)
+    }
+
+    @Test
+    fun `getAllConversations excludes archived conversations`() = runBlocking {
+        // Arrange
+        directConversationDao.insertConversation(
+            DirectConversation("conv1", 1, 2, isArchived = false, lastMessagePreview = "Active")
+        )
+        directConversationDao.insertConversation(
+            DirectConversation("conv2", 1, 3, isArchived = true, lastMessagePreview = "Archived")
+        )
+
+        // Act
+        val result = directConversationDao.getAllConversations().first()
+
+        // Assert - Only non-archived conversation
+        assertEquals(1, result.size)
+        assertEquals("conv1", result[0].id)
+    }
+}

@@ -1,0 +1,234 @@
+package com.daylink.app.data.chat
+
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daylink.app.data.AppDatabase
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * DAO Contract Test for MessageMention entity (T009)
+ *
+ * Tests:
+ * - getMentionsForMessage()
+ * - getMentionsForUser()
+ * - insertMention()
+ * - deleteMentionsForMessage()
+ * - @ mention parsing
+ * - Foreign key cascades
+ *
+ * Expected: ALL TESTS MUST FAIL (entity not implemented yet)
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [28], manifest = Config.NONE)
+class MessageMentionDaoTest {
+
+    @get:Rule
+    val instantTaskExecutorRule = InstantTaskExecutorRule()
+
+    private lateinit var database: AppDatabase
+    private lateinit var mentionDao: MessageMentionDao
+    private lateinit var chatMessageDao: ChatMessageDao
+    private lateinit var userDao: UserDao
+
+    @Before
+    fun setup() {
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        )
+            .allowMainThreadQueries()
+            .build()
+
+        mentionDao = database.messageMentionDao()
+        chatMessageDao = database.chatChatMessageDao()
+        userDao = database.chatUserDao()
+
+        // Insert test data
+        runBlocking {
+            // Users
+            userDao.insertUsers(listOf(
+                User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true),
+                User(2, "bob", "bob@test.com", "Bob", "Jones", isActive = true),
+                User(3, "charlie", "charlie@test.com", "Charlie", "Brown", isActive = true)
+            ))
+
+            // Message
+            chatMessageDao.insertMessage(
+                ChatMessage(
+                    id = "msg1",
+                    workspaceId = "ws1",
+                    senderId = 1,
+                    body = "@bob @charlie check this out",
+                    timestamp = System.currentTimeMillis(),
+                    isFromMe = true,
+                    hasMentions = true
+                )
+            )
+        }
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `getMentionsForMessage returns all mentions in message`() = runBlocking {
+        // Arrange
+        mentionDao.insertMentions(listOf(
+            MessageMention("msg1", 2, "@bob", 0),
+            MessageMention("msg1", 3, "@charlie", 5)
+        ))
+
+        // Act
+        val result = mentionDao.getMentionsForMessage("msg1")
+
+        // Assert
+        assertEquals(2, result.size)
+        assertEquals("@bob", result[0].mentionText)
+        assertEquals("@charlie", result[1].mentionText)
+    }
+
+    @Test
+    fun `getMentionsForMessage returns empty list when no mentions`() = runBlocking {
+        // Act
+        val result = mentionDao.getMentionsForMessage("msg1")
+
+        // Assert
+        assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun `getMentionsForUser returns all messages mentioning user`() = runBlocking {
+        // Arrange
+        chatMessageDao.insertMessage(
+            ChatMessage("msg2", workspaceId = "ws1", senderId = 1, body = "@bob", timestamp = System.currentTimeMillis(), isFromMe = true)
+        )
+
+        mentionDao.insertMentions(listOf(
+            MessageMention("msg1", 2, "@bob", 0),
+            MessageMention("msg2", 2, "@bob", 0)
+        ))
+
+        // Act
+        val result = mentionDao.getMentionsForUser(2)
+
+        // Assert
+        assertEquals(2, result.size)
+    }
+
+    @Test
+    fun `getMentionsForUser returns empty list when user not mentioned`() = runBlocking {
+        // Act
+        val result = mentionDao.getMentionsForUser(999)
+
+        // Assert
+        assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun `insertMention creates new mention`() = runBlocking {
+        // Arrange
+        val mention = MessageMention(
+            messageId = "msg1",
+            mentionedUserId = 2,
+            mentionText = "@bob",
+            position = 0
+        )
+
+        // Act
+        mentionDao.insertMention(mention)
+
+        // Assert
+        val result = mentionDao.getMentionsForMessage("msg1")
+        assertEquals(1, result.size)
+        assertEquals("@bob", result[0].mentionText)
+    }
+
+    @Test
+    fun `insertMentions creates multiple mentions`() = runBlocking {
+        // Arrange
+        val mentions = listOf(
+            MessageMention("msg1", 2, "@bob", 0),
+            MessageMention("msg1", 3, "@charlie", 5)
+        )
+
+        // Act
+        mentionDao.insertMentions(mentions)
+
+        // Assert
+        val result = mentionDao.getMentionsForMessage("msg1")
+        assertEquals(2, result.size)
+    }
+
+    @Test
+    fun `deleteMentionsForMessage removes all mentions`() = runBlocking {
+        // Arrange
+        mentionDao.insertMentions(listOf(
+            MessageMention("msg1", 2, "@bob", 0),
+            MessageMention("msg1", 3, "@charlie", 5)
+        ))
+
+        // Act
+        mentionDao.deleteMentionsForMessage("msg1")
+
+        // Assert
+        val result = mentionDao.getMentionsForMessage("msg1")
+        assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun `composite primary key prevents duplicate mentions`() = runBlocking {
+        // Arrange
+        mentionDao.insertMention(MessageMention("msg1", 2, "@bob", 0))
+
+        // Act - Try to insert same message+user with different position
+        mentionDao.insertMention(MessageMention("msg1", 2, "@bob", 10))
+
+        // Assert - Should replace, not duplicate
+        val result = mentionDao.getMentionsForMessage("msg1")
+        assertEquals(1, result.size)
+        assertEquals(10, result[0].position) // Updated position
+    }
+
+    @Test
+    fun `position field stores character offset correctly`() = runBlocking {
+        // Arrange - Message: "Hey @bob and @charlie"
+        val mentions = listOf(
+            MessageMention("msg1", 2, "@bob", 4),      // Starts at position 4
+            MessageMention("msg1", 3, "@charlie", 13)  // Starts at position 13
+        )
+
+        // Act
+        mentionDao.insertMentions(mentions)
+
+        // Assert
+        val result = mentionDao.getMentionsForMessage("msg1")
+        assertEquals(4, result.find { it.mentionedUserId == 2 }?.position)
+        assertEquals(13, result.find { it.mentionedUserId == 3 }?.position)
+    }
+
+    @Test
+    fun `mention text must start with @`() = runBlocking {
+        // Arrange
+        val validMention = MessageMention("msg1", 2, "@bob", 0)
+        val anotherValidMention = MessageMention("msg1", 3, "@charlie", 5)
+
+        // Act
+        mentionDao.insertMentions(listOf(validMention, anotherValidMention))
+
+        // Assert
+        val result = mentionDao.getMentionsForMessage("msg1")
+        assertTrue(result.all { it.mentionText.startsWith("@") })
+    }
+}

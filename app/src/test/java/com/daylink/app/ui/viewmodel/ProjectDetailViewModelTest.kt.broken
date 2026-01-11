@@ -1,0 +1,396 @@
+package com.daylink.app.ui.viewmodel
+
+import com.daylink.app.data.local.entities.DatabaseViewEntity
+import com.daylink.app.data.local.entities.IssueEntity
+import com.daylink.app.data.local.entities.ProjectEntity
+import com.daylink.app.data.local.enums.DatabaseViewType
+import com.daylink.app.data.local.enums.IssueStatus
+import com.daylink.app.data.local.enums.Severity
+import com.daylink.app.data.local.enums.Impact
+import com.daylink.app.data.local.enums.IssueQueue
+import com.daylink.app.data.local.enums.ProjectStatus
+import com.daylink.app.data.local.enums.Priority
+import com.daylink.app.data.repository.ProjectRepository
+import com.daylink.app.repository.IssueRepository
+import com.daylink.app.repository.DatabaseViewRepository
+import com.daylink.app.ui.viewmodels.ProjectDetailViewModel
+import com.daylink.app.util.UiState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.assertNotNull
+
+/**
+ * ProjectDetailViewModelTest - Unit tests for ProjectDetailViewModel with database view support
+ *
+ * Tests:
+ * - Database view switching updates currentView state
+ * - Issue filtering applies filters from DatabaseViewEntity
+ * - Issue sorting applies sorts from DatabaseViewEntity
+ * - Issue grouping by status for Board view
+ * - View configuration persistence
+ * - Reactive state updates when issues change
+ *
+ * Part of Feature 020: Phase 6 - User Story 4 (Manage Projects and Issues)
+ * Task: T081
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ProjectDetailViewModelTest {
+
+    @Mock
+    private lateinit var projectRepository: ProjectRepository
+
+    @Mock
+    private lateinit var issueRepository: IssueRepository
+
+    @Mock
+    private lateinit var databaseViewRepository: DatabaseViewRepository
+
+    private lateinit var viewModel: ProjectDetailViewModel
+    private val testDispatcher = StandardTestDispatcher()
+
+    private val testProjectId = "project-123"
+    private val testWorkspaceId = "ws-123"
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    // === Database View Switching Tests ===
+
+    @Test
+    fun `switchView should update currentView state and persist selection`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val mockViews = listOf(
+            createTestDatabaseView("view-1", testProjectId, DatabaseViewType.TABLE),
+            createTestDatabaseView("view-2", testProjectId, DatabaseViewType.BOARD)
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(mockViews))
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null)).thenReturn(flowOf(emptyList()))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Switch to Board view
+        viewModel.switchView(DatabaseViewType.BOARD)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Current view updated
+        val currentView = viewModel.currentDatabaseView.value
+        assertNotNull(currentView)
+        assertEquals(DatabaseViewType.BOARD, currentView.viewType)
+
+        // Assert - View selection persisted
+        verify(databaseViewRepository, times(1)).updateLastSelectedView(testProjectId, "view-2")
+    }
+
+    @Test
+    fun `switchView should load issues with view-specific filters`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val boardView = createTestDatabaseView(
+            "view-1",
+            testProjectId,
+            DatabaseViewType.BOARD,
+            filters = """{"status": ["NEW", "TRIAGED"]}"""
+        )
+        val mockIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.NEW),
+            createTestIssue("issue-2", testWorkspaceId, IssueStatus.TRIAGED)
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(listOf(boardView)))
+        `when`(issueRepository.getIssuesByProject(testProjectId, any(), isNull()))
+            .thenReturn(flowOf(mockIssues))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act
+        viewModel.switchView(DatabaseViewType.BOARD)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Filters applied
+        verify(issueRepository).getIssuesByProject(
+            eq(testProjectId),
+            argThat { filters ->
+                filters?.get("status") == listOf("NEW", "TRIAGED")
+            },
+            isNull()
+        )
+    }
+
+    // === Issue Filtering Tests ===
+
+    @Test
+    fun `applyFilter should update filtered issues state`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val mockIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.NEW, Severity.HIGH),
+            createTestIssue("issue-2", testWorkspaceId, IssueStatus.TRIAGED, Severity.MEDIUM),
+            createTestIssue("issue-3", testWorkspaceId, IssueStatus.NEW, Severity.HIGH)
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(emptyList()))
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null)).thenReturn(flowOf(mockIssues))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Filter by severity = HIGH
+        viewModel.applyFilter("severity", listOf("HIGH"))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Only HIGH severity issues returned
+        val filteredIssues = viewModel.filteredIssues.value
+        assertEquals(2, filteredIssues.size)
+        assertTrue(filteredIssues.all { it.severity == Severity.HIGH })
+    }
+
+    @Test
+    fun `applyFilter should support multiple field filters`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val mockIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.NEW, Severity.HIGH),
+            createTestIssue("issue-2", testWorkspaceId, IssueStatus.TRIAGED, Severity.HIGH),
+            createTestIssue("issue-3", testWorkspaceId, IssueStatus.NEW, Severity.MEDIUM)
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(emptyList()))
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null)).thenReturn(flowOf(mockIssues))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Filter by status = NEW AND severity = HIGH
+        viewModel.applyFilter("status", listOf("NEW"))
+        viewModel.applyFilter("severity", listOf("HIGH"))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Only issues matching both filters
+        val filteredIssues = viewModel.filteredIssues.value
+        assertEquals(1, filteredIssues.size)
+        assertEquals(IssueStatus.NEW, filteredIssues[0].status)
+        assertEquals(Severity.HIGH, filteredIssues[0].severity)
+    }
+
+    // === Issue Sorting Tests ===
+
+    @Test
+    fun `applySort should update issue order`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val mockIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.NEW, createdAt = 1000L),
+            createTestIssue("issue-2", testWorkspaceId, IssueStatus.NEW, createdAt = 3000L),
+            createTestIssue("issue-3", testWorkspaceId, IssueStatus.NEW, createdAt = 2000L)
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(emptyList()))
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null)).thenReturn(flowOf(mockIssues))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Sort by created_at DESC
+        viewModel.applySort("created_at", com.daylink.app.data.local.enums.SortOrder.DESC)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Issues sorted newest first
+        val sortedIssues = viewModel.filteredIssues.value
+        assertEquals(3000L, sortedIssues[0].createdAt)
+        assertEquals(2000L, sortedIssues[1].createdAt)
+        assertEquals(1000L, sortedIssues[2].createdAt)
+    }
+
+    @Test
+    fun `applySort should support severity priority sorting`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val mockIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.NEW, Severity.MEDIUM),
+            createTestIssue("issue-2", testWorkspaceId, IssueStatus.NEW, Severity.CRITICAL),
+            createTestIssue("issue-3", testWorkspaceId, IssueStatus.NEW, Severity.HIGH),
+            createTestIssue("issue-4", testWorkspaceId, IssueStatus.NEW, Severity.LOW)
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(emptyList()))
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null)).thenReturn(flowOf(mockIssues))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Sort by severity DESC (CRITICAL > HIGH > MEDIUM > LOW)
+        viewModel.applySort("severity", com.daylink.app.data.local.enums.SortOrder.DESC)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Issues sorted by severity priority
+        val sortedIssues = viewModel.filteredIssues.value
+        assertEquals(Severity.CRITICAL, sortedIssues[0].severity)
+        assertEquals(Severity.HIGH, sortedIssues[1].severity)
+        assertEquals(Severity.MEDIUM, sortedIssues[2].severity)
+        assertEquals(Severity.LOW, sortedIssues[3].severity)
+    }
+
+    // === Issue Grouping Tests (Board View) ===
+
+    @Test
+    fun `issuesByStatus should group issues by status for Board view`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val mockIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.NEW),
+            createTestIssue("issue-2", testWorkspaceId, IssueStatus.NEW),
+            createTestIssue("issue-3", testWorkspaceId, IssueStatus.TRIAGED),
+            createTestIssue("issue-4", testWorkspaceId, IssueStatus.IN_PROGRESS),
+            createTestIssue("issue-5", testWorkspaceId, IssueStatus.RESOLVED)
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(emptyList()))
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null)).thenReturn(flowOf(mockIssues))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act
+        val groupedIssues = viewModel.issuesByStatus.value
+
+        // Assert - Issues grouped by status
+        assertEquals(2, groupedIssues[IssueStatus.NEW]?.size)
+        assertEquals(1, groupedIssues[IssueStatus.TRIAGED]?.size)
+        assertEquals(1, groupedIssues[IssueStatus.IN_PROGRESS]?.size)
+        assertEquals(1, groupedIssues[IssueStatus.RESOLVED]?.size)
+    }
+
+    @Test
+    fun `issuesByStatus should update reactively when issues change`() = runTest {
+        // Arrange
+        val mockProject = createTestProject(testProjectId, testWorkspaceId)
+        val initialIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.NEW)
+        )
+        val updatedIssues = listOf(
+            createTestIssue("issue-1", testWorkspaceId, IssueStatus.TRIAGED) // Status changed
+        )
+
+        `when`(projectRepository.getProjectById(testProjectId)).thenReturn(flowOf(mockProject))
+        `when`(databaseViewRepository.getViewsForProject(testProjectId)).thenReturn(flowOf(emptyList()))
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null))
+            .thenReturn(flowOf(initialIssues))
+            .thenReturn(flowOf(updatedIssues))
+
+        viewModel = ProjectDetailViewModel(projectRepository, issueRepository, databaseViewRepository)
+        viewModel.loadProject(testProjectId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Simulate issue update
+        `when`(issueRepository.getIssuesByProject(testProjectId, null, null)).thenReturn(flowOf(updatedIssues))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Grouping updated reactively
+        val groupedIssues = viewModel.issuesByStatus.value
+        assertEquals(0, groupedIssues[IssueStatus.NEW]?.size ?: 0)
+        assertEquals(1, groupedIssues[IssueStatus.TRIAGED]?.size)
+    }
+
+    // === Helper Methods ===
+
+    private fun createTestProject(id: String, workspaceId: String): ProjectEntity {
+        return ProjectEntity(
+            id = id,
+            workspaceId = workspaceId,
+            spaceId = null,
+            title = "Test Project",
+            description = "Test project description",
+            icon = "🚀",
+            coverImageUrl = null,
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.HIGH,
+            progress = 0,
+            createdByUserId = "user-123",
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+    }
+
+    private fun createTestDatabaseView(
+        id: String,
+        projectId: String,
+        viewType: DatabaseViewType,
+        filters: String? = null,
+        sorts: String? = null
+    ): DatabaseViewEntity {
+        return DatabaseViewEntity(
+            id = id,
+            pageId = null,
+            projectId = projectId,
+            viewType = viewType,
+            filters = filters,
+            sorts = sorts,
+            visibleColumns = """["title", "status", "severity", "assignee"]""",
+            groupBy = if (viewType == DatabaseViewType.BOARD) """{"field": "status"}""" else null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun createTestIssue(
+        id: String,
+        workspaceId: String,
+        status: IssueStatus,
+        severity: Severity = Severity.MEDIUM,
+        createdAt: Long = System.currentTimeMillis()
+    ): IssueEntity {
+        return IssueEntity(
+            id = id,
+            workspaceId = workspaceId,
+            title = "Test Issue",
+            description = "Test issue description",
+            status = status,
+            severity = severity,
+            impact = Impact.MEDIUM,
+            queue = IssueQueue.BUGS,
+            assigneeId = null,
+            createdByUserId = "user-123",
+            taskId = null,
+            createdAt = createdAt,
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+    }
+}

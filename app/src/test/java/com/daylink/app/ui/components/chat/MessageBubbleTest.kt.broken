@@ -1,0 +1,312 @@
+package com.daylink.app.ui.components.chat
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import com.daylink.app.data.chat.ChatMessage
+import com.daylink.app.data.chat.User
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * T068: Unit tests for MessageBubble component
+ *
+ * Tests:
+ * - MessageBubble displays correctly for regular users
+ * - MessageBubble displays "[Deleted User]" for inactive users (isActive = false)
+ * - Sender name is shown for receiver bubbles
+ * - Timestamp is displayed correctly
+ *
+ * Requirements: FR-061 (Deleted user handling)
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class MessageBubbleTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun messageBubble_displaysUserName() {
+        // Arrange
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 2,
+            body = "Hello, world!",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = false
+        )
+        val sender = User(
+            id = 2,
+            username = "johndoe",
+            email = "john@test.com",
+            firstName = "John",
+            lastName = "Doe",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = sender,
+                isFromMe = false
+            )
+        }
+
+        // Assert
+        composeTestRule.onNodeWithText("John Doe").assertExists()
+        composeTestRule.onNodeWithText("Hello, world!").assertExists()
+    }
+
+    @Test
+    fun messageBubble_displaysDeletedUser_whenUserInactive() {
+        // Arrange
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 999,
+            body = "Message from deleted user",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = false
+        )
+        val sender = User(
+            id = 999,
+            username = "deleteduser",
+            email = "deleted@test.com",
+            firstName = "Deleted",
+            lastName = "User",
+            isActive = false // Inactive user
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = sender,
+                isFromMe = false
+            )
+        }
+
+        // Assert - should show "[Deleted User]" instead of actual name
+        composeTestRule.onNodeWithText("[Deleted User]").assertExists()
+        composeTestRule.onNodeWithText("Deleted User").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Message from deleted user").assertExists()
+    }
+
+    @Test
+    fun messageBubble_showsSenderName_forReceiverBubbles() {
+        // Arrange
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 2,
+            body = "Test message",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = false
+        )
+        val sender = User(
+            id = 2,
+            username = "alice",
+            email = "alice@test.com",
+            firstName = "Alice",
+            lastName = "Smith",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = sender,
+                isFromMe = false
+            )
+        }
+
+        // Assert - sender name should be visible for received messages
+        composeTestRule.onNodeWithText("Alice Smith").assertExists()
+    }
+
+    @Test
+    fun messageBubble_hidesSenderName_forSenderBubbles() {
+        // Arrange
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "My message",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true
+        )
+        val sender = User(
+            id = 1,
+            username = "me",
+            email = "me@test.com",
+            firstName = "My",
+            lastName = "Name",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = sender,
+                isFromMe = true
+            )
+        }
+
+        // Assert - sender name should NOT be visible for sent messages
+        composeTestRule.onNodeWithText("My Name").assertDoesNotExist()
+        composeTestRule.onNodeWithText("My message").assertExists()
+    }
+
+    @Test
+    fun messageBubble_showsTimestamp() {
+        // Arrange - message from 5 minutes ago
+        val fiveMinutesAgo = System.currentTimeMillis() - (5 * 60 * 1000)
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 2,
+            body = "Test message",
+            timestamp = fiveMinutesAgo,
+            isFromMe = false
+        )
+        val sender = User(
+            id = 2,
+            username = "bob",
+            email = "bob@test.com",
+            firstName = "Bob",
+            lastName = "Jones",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = sender,
+                isFromMe = false
+            )
+        }
+
+        // Assert - timestamp should show "5m ago"
+        composeTestRule.onNodeWithText("5m ago").assertExists()
+    }
+
+    @Test
+    fun messageBubble_showsJustNow_forRecentMessages() {
+        // Arrange - message from 30 seconds ago
+        val recentTimestamp = System.currentTimeMillis() - 30000
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 2,
+            body = "Recent message",
+            timestamp = recentTimestamp,
+            isFromMe = false
+        )
+        val sender = User(
+            id = 2,
+            username = "charlie",
+            email = "charlie@test.com",
+            firstName = "Charlie",
+            lastName = "Brown",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = sender,
+                isFromMe = false
+            )
+        }
+
+        // Assert - timestamp should show "Just now"
+        composeTestRule.onNodeWithText("Just now").assertExists()
+    }
+
+    @Test
+    fun messageBubble_showsSyncStatus_forSentMessages() {
+        // Arrange - message with SYNCED status
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "Synced message",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true,
+            syncStatus = ChatMessage.SyncStatus.SYNCED
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = null,
+                isFromMe = true
+            )
+        }
+
+        // Assert - should show checkmark for synced status
+        composeTestRule.onNodeWithText("✓").assertExists()
+    }
+
+    @Test
+    fun messageBubble_showsFailedStatus_forFailedMessages() {
+        // Arrange - message with FAILED status
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "Failed message",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true,
+            syncStatus = ChatMessage.SyncStatus.FAILED
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = null,
+                isFromMe = true
+            )
+        }
+
+        // Assert - should show exclamation mark for failed status
+        composeTestRule.onNodeWithText("!").assertExists()
+    }
+
+    @Test
+    fun messageBubble_handlesNullSender() {
+        // Arrange - message with null sender
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 999,
+            body = "Message from unknown user",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = false
+        )
+
+        // Act
+        composeTestRule.setContent {
+            MessageBubble(
+                message = message,
+                sender = null,
+                isFromMe = false
+            )
+        }
+
+        // Assert - should show "Unknown" for null sender
+        composeTestRule.onNodeWithText("Unknown").assertExists()
+        composeTestRule.onNodeWithText("Message from unknown user").assertExists()
+    }
+}

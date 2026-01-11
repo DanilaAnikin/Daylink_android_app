@@ -1,0 +1,132 @@
+package com.daylink.app
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.daylink.app.settings.AppSettings
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.Mock
+import org.mockito.junit.MockitoJUnitRunner
+import org.mockito.kotlin.whenever
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.eq
+import kotlin.test.assertEquals
+
+@RunWith(MockitoJUnitRunner::class)
+class AppSettingsTest {
+
+    @Mock
+    private lateinit var mockContext: Context
+
+    @Mock
+    private lateinit var mockSharedPreferences: SharedPreferences
+
+    @Mock
+    private lateinit var mockEditor: SharedPreferences.Editor
+
+    @Before
+    fun setup() {
+        whenever(mockContext.getSharedPreferences(eq("voice_assistant_prefs"), eq(Context.MODE_PRIVATE)))
+            .thenReturn(mockSharedPreferences)
+        whenever(mockSharedPreferences.edit()).thenReturn(mockEditor)
+        whenever(mockEditor.putString(org.mockito.kotlin.any(), org.mockito.kotlin.any())).thenReturn(mockEditor)
+        whenever(mockEditor.putBoolean(org.mockito.kotlin.any(), org.mockito.kotlin.any())).thenReturn(mockEditor)
+    }
+
+    @Test
+    fun testGetDeviceId_generatesIdWhenNotExists() {
+        // Given
+        whenever(mockSharedPreferences.getString(eq("device_id"), org.mockito.kotlin.any()))
+            .thenReturn(null)
+
+        // When
+        val deviceId = AppSettings.getDeviceId(mockContext)
+
+        // Then
+        assert(deviceId.isNotEmpty())
+        assert(deviceId.startsWith("device_"))
+        verify(mockEditor).putString(eq("device_id"), eq(deviceId))
+        verify(mockEditor).apply()
+    }
+
+    @Test
+    fun testGetDeviceId_returnsExistingId() {
+        // Given
+        val existingId = "test-device-id-123"
+        whenever(mockSharedPreferences.getString(eq("device_id"), org.mockito.kotlin.any()))
+            .thenReturn(existingId)
+
+        // When
+        val deviceId = AppSettings.getDeviceId(mockContext)
+
+        // Then
+        assertEquals(existingId, deviceId)
+    }
+
+    @Test
+    fun testSetFcmToken() {
+        // Given
+        val testToken = "test-fcm-token-123"
+
+        // When
+        AppSettings.setFcmToken(mockContext, testToken)
+
+        // Then
+        verify(mockEditor).putString(eq("fcm_token"), eq(testToken))
+        verify(mockEditor).apply()
+    }
+
+    @Test
+    fun testGetFcmToken() {
+        // Given
+        val testToken = "test-fcm-token-123"
+        whenever(mockSharedPreferences.getString(eq("fcm_token"), eq(null)))
+            .thenReturn(testToken)
+
+        // When
+        val token = AppSettings.getFcmToken(mockContext)
+
+        // Then
+        assertEquals(testToken, token)
+    }
+
+    @Test
+    fun testGetFcmToken_returnsNullWhenNotSet() {
+        // Given
+        whenever(mockSharedPreferences.getString(eq("fcm_token"), eq(null)))
+            .thenReturn(null)
+
+        // When
+        val token = AppSettings.getFcmToken(mockContext)
+
+        // Then
+        assertEquals(null, token)
+    }
+
+    @Test
+    fun testSetWakeWordEnabled() {
+        // Given
+        val enabled = true
+
+        // When
+        AppSettings.setWakeWordEnabled(mockContext, enabled)
+
+        // Then
+        verify(mockEditor).putBoolean(eq("wake_word_enabled"), eq(enabled))
+        verify(mockEditor).apply()
+    }
+
+    @Test
+    fun testGetWakeWordEnabled_defaultsToFalse() {
+        // Given
+        whenever(mockSharedPreferences.getBoolean(eq("wake_word_enabled"), eq(false)))
+            .thenReturn(false)
+
+        // When
+        val enabled = AppSettings.isWakeWordEnabled(mockContext)
+
+        // Then
+        assertEquals(false, enabled)
+    }
+}

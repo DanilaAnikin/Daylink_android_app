@@ -1,0 +1,404 @@
+package com.daylink.app.ui.theme
+
+import android.content.Context
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.junit4.createComposeRule
+import com.daylink.app.settings.AppSettings
+import io.mockk.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class AppThemeTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    private lateinit var mockContext: Context
+
+    @Before
+    fun setup() {
+        mockContext = mockk(relaxed = true)
+
+        // Mock AppSettings
+        mockkObject(AppSettings)
+        every { AppSettings.getMainColor(any()) } returns 0xFF6200EE.toInt() // Default purple
+    }
+
+    @Test
+    fun appTheme_appliesUserSelectedColor() {
+        val testColor = 0xFF4CAF50.toInt() // Green
+        every { AppSettings.getMainColor(any()) } returns testColor
+
+        var capturedColorScheme: ColorScheme? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("ColorScheme should be captured", capturedColorScheme)
+        
+        val expectedColor = Color(testColor)
+        assertEquals("Primary color should match user selection", 
+            expectedColor, capturedColorScheme!!.primary)
+    }
+
+    @Test
+    fun appTheme_usesDefaultColorWhenNotSet() {
+        every { AppSettings.getMainColor(any()) } returns 0xFF6200EE.toInt() // Default purple
+
+        var capturedColorScheme: ColorScheme? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("ColorScheme should be captured", capturedColorScheme)
+        
+        val expectedColor = Color(0xFF6200EE.toInt())
+        assertEquals("Primary color should be default purple", 
+            expectedColor, capturedColorScheme!!.primary)
+    }
+
+    @Test
+    fun appTheme_respectsDarkThemeParameter() {
+        val testColor = 0xFF2196F3.toInt() // Blue
+        every { AppSettings.getMainColor(any()) } returns testColor
+
+        var lightColorScheme: ColorScheme? = null
+        var darkColorScheme: ColorScheme? = null
+
+        // Test light theme
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme(darkTheme = false) {
+                    lightColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        // Test dark theme
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme(darkTheme = true) {
+                    darkColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("Light color scheme should be captured", lightColorScheme)
+        assertNotNull("Dark color scheme should be captured", darkColorScheme)
+
+        // Both should have the same primary color (user selected)
+        val expectedColor = Color(testColor)
+        assertEquals("Light theme primary should match user selection", 
+            expectedColor, lightColorScheme!!.primary)
+        assertEquals("Dark theme primary should match user selection", 
+            expectedColor, darkColorScheme!!.primary)
+
+        // But they should have different surface colors
+        assertNotEquals("Light and dark themes should have different surface colors",
+            lightColorScheme!!.surface, darkColorScheme!!.surface)
+    }
+
+    @Test
+    fun appTheme_appliesPrimaryContainerAlpha() {
+        val testColor = 0xFFFF9800.toInt() // Orange
+        every { AppSettings.getMainColor(any()) } returns testColor
+
+        var capturedColorScheme: ColorScheme? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme(darkTheme = false) {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("ColorScheme should be captured", capturedColorScheme)
+        
+        val primaryColor = Color(testColor)
+        val expectedPrimaryContainer = primaryColor.copy(alpha = 0.1f)
+        
+        assertEquals("Primary should match user selection", 
+            primaryColor, capturedColorScheme!!.primary)
+        assertEquals("Primary container should be primary with alpha", 
+            expectedPrimaryContainer, capturedColorScheme!!.primaryContainer)
+    }
+
+    @Test
+    fun appTheme_darkThemeUsesHigherAlpha() {
+        val testColor = 0xFFE91E63.toInt() // Pink
+        every { AppSettings.getMainColor(any()) } returns testColor
+
+        var capturedColorScheme: ColorScheme? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme(darkTheme = true) {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("ColorScheme should be captured", capturedColorScheme)
+        
+        val primaryColor = Color(testColor)
+        val expectedPrimaryContainer = primaryColor.copy(alpha = 0.2f)
+        
+        assertEquals("Dark theme primary container should use higher alpha", 
+            expectedPrimaryContainer, capturedColorScheme!!.primaryContainer)
+    }
+
+    @Test
+    fun appTheme_readsContextCorrectly() {
+        val mockContext1 = mockk<Context>()
+        val mockContext2 = mockk<Context>()
+        
+        every { AppSettings.getMainColor(mockContext1) } returns 0xFF4CAF50.toInt() // Green
+        every { AppSettings.getMainColor(mockContext2) } returns 0xFFF44336.toInt() // Red
+
+        var colorScheme1: ColorScheme? = null
+        var colorScheme2: ColorScheme? = null
+
+        // Test with first context
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext1) {
+                AppTheme {
+                    colorScheme1 = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        // Test with second context
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext2) {
+                AppTheme {
+                    colorScheme2 = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("First color scheme should be captured", colorScheme1)
+        assertNotNull("Second color scheme should be captured", colorScheme2)
+
+        assertEquals("First context should use green", 
+            Color(0xFF4CAF50.toInt()), colorScheme1!!.primary)
+        assertEquals("Second context should use red", 
+            Color(0xFFF44336.toInt()), colorScheme2!!.primary)
+
+        verify { AppSettings.getMainColor(mockContext1) }
+        verify { AppSettings.getMainColor(mockContext2) }
+    }
+
+    @Test
+    fun appTheme_handlesColorOptionsCorrectly() {
+        val colorOptions = AppSettings.getColorOptions()
+        
+        colorOptions.forEach { (colorName, colorValue) ->
+            every { AppSettings.getMainColor(any()) } returns colorValue
+
+            var capturedColorScheme: ColorScheme? = null
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalContext provides mockContext) {
+                    AppTheme {
+                        capturedColorScheme = MaterialTheme.colorScheme
+                    }
+                }
+            }
+
+            composeTestRule.waitForIdle()
+
+            assertNotNull("ColorScheme should be captured for $colorName", capturedColorScheme)
+            
+            val expectedColor = Color(colorValue)
+            assertEquals("$colorName should be applied correctly", 
+                expectedColor, capturedColorScheme!!.primary)
+        }
+    }
+
+    @Test
+    fun appTheme_preservesOtherColorSchemeProperties() {
+        val testColor = 0xFF009688.toInt() // Teal
+        every { AppSettings.getMainColor(any()) } returns testColor
+
+        var capturedColorScheme: ColorScheme? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("ColorScheme should be captured", capturedColorScheme)
+        
+        // Check that other colors are still properly set
+        assertNotNull("Secondary color should be set", capturedColorScheme!!.secondary)
+        assertNotNull("Background color should be set", capturedColorScheme!!.background)
+        assertNotNull("Surface color should be set", capturedColorScheme!!.surface)
+        assertNotNull("Error color should be set", capturedColorScheme!!.error)
+        
+        // Primary should be our custom color, but secondary should be the default
+        assertEquals("Primary should be custom", Color(testColor), capturedColorScheme!!.primary)
+        assertEquals("Secondary should remain default", Teal, capturedColorScheme!!.secondary)
+    }
+
+    @Test
+    fun appTheme_handlesInvalidColorValues() {
+        // Test with various edge case color values
+        val edgeCaseColors = listOf(
+            0x00000000, // Transparent
+            0xFF000000.toInt(), // Black
+            0xFFFFFFFF.toInt(), // White
+            0x80808080.toInt()  // Semi-transparent gray
+        )
+
+        edgeCaseColors.forEach { colorValue ->
+            every { AppSettings.getMainColor(any()) } returns colorValue
+
+            var capturedColorScheme: ColorScheme? = null
+
+            composeTestRule.setContent {
+                CompositionLocalProvider(LocalContext provides mockContext) {
+                    AppTheme {
+                        capturedColorScheme = MaterialTheme.colorScheme
+                    }
+                }
+            }
+
+            composeTestRule.waitForIdle()
+
+            assertNotNull("ColorScheme should handle edge case color 0x${colorValue.toString(16)}", 
+                capturedColorScheme)
+            
+            val expectedColor = Color(colorValue)
+            assertEquals("Edge case color 0x${colorValue.toString(16)} should be applied", 
+                expectedColor, capturedColorScheme!!.primary)
+        }
+    }
+
+    @Test
+    fun appTheme_appliesTypographyCorrectly() {
+        every { AppSettings.getMainColor(any()) } returns 0xFF6200EE.toInt()
+
+        var capturedTypography: androidx.compose.material3.Typography? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme {
+                    capturedTypography = MaterialTheme.typography
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("Typography should be set", capturedTypography)
+        assertEquals("Typography should be AppTypography", AppTypography, capturedTypography)
+    }
+
+    @Test
+    fun appTheme_dynamicColorUpdatesWork() {
+        val initialColor = 0xFF6200EE.toInt()
+        val updatedColor = 0xFF4CAF50.toInt()
+        
+        every { AppSettings.getMainColor(any()) } returns initialColor
+
+        var capturedColorScheme: ColorScheme? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertEquals("Initial color should be applied", 
+            Color(initialColor), capturedColorScheme!!.primary)
+
+        // Update the color and recompose
+        every { AppSettings.getMainColor(any()) } returns updatedColor
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                AppTheme {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertEquals("Updated color should be applied", 
+            Color(updatedColor), capturedColorScheme!!.primary)
+    }
+
+    @Test
+    fun appTheme_systemDarkThemeDefaultBehavior() {
+        // Test that when no darkTheme parameter is provided, it uses system setting
+        // This is harder to test directly, but we can at least verify the function doesn't crash
+        
+        every { AppSettings.getMainColor(any()) } returns 0xFF6200EE.toInt()
+
+        var capturedColorScheme: ColorScheme? = null
+
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalContext provides mockContext) {
+                // Not specifying darkTheme parameter - should use system default
+                AppTheme {
+                    capturedColorScheme = MaterialTheme.colorScheme
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+
+        assertNotNull("ColorScheme should work with system dark theme detection", capturedColorScheme)
+        assertNotNull("Primary color should be set", capturedColorScheme!!.primary)
+    }
+}

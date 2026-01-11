@@ -1,0 +1,199 @@
+// test/security/DatabaseEncryptionTest.kt
+package com.daylink.app.security
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Unit tests for DatabaseEncryption
+ *
+ * ## Feature 020: Notion-Inspired UI Refactoring
+ * Tests database passphrase generation, storage, and retrieval using EncryptedSharedPreferences.
+ *
+ * ## Test Coverage
+ * - Passphrase generation (256-bit)
+ * - EncryptedSharedPreferences integration
+ * - Passphrase persistence across multiple calls
+ * - hasPassphrase() check
+ * - clearPassphrase() functionality
+ *
+ * ## Security Notes
+ * - Tests use actual Android Keystore (not mocked)
+ * - Passphrase stored in EncryptedSharedPreferences backed by Keystore
+ * - Each test run generates unique passphrase
+ */
+@RunWith(AndroidJUnit4::class)
+class DatabaseEncryptionTest {
+
+    private lateinit var context: Context
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+
+        // Clear any existing passphrase before each test
+        try {
+            DatabaseEncryption.clearPassphrase(context)
+        } catch (e: Exception) {
+            // Ignore if passphrase doesn't exist
+        }
+    }
+
+    @After
+    fun tearDown() {
+        // Clean up after each test
+        try {
+            DatabaseEncryption.clearPassphrase(context)
+        } catch (e: Exception) {
+            // Ignore if passphrase doesn't exist
+        }
+    }
+
+    @Test
+    fun passphraseGeneration() {
+        // Act: Generate passphrase
+        val passphrase = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: Passphrase should be 256-bit (32 bytes)
+        assertNotNull(passphrase)
+        assertEquals(32, passphrase.size, "Passphrase should be 256-bit (32 bytes)")
+
+        // Assert: Passphrase should contain non-zero bytes
+        assertTrue(passphrase.any { it != 0.toByte() }, "Passphrase should contain random data")
+    }
+
+    @Test
+    fun passphrasePersistence() {
+        // Act: Generate passphrase twice
+        val passphrase1 = DatabaseEncryption.getDatabasePassphrase(context)
+        val passphrase2 = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: Both calls should return same passphrase (cached in EncryptedSharedPreferences)
+        assertNotNull(passphrase1)
+        assertNotNull(passphrase2)
+        assertTrue(
+            passphrase1.contentEquals(passphrase2),
+            "Subsequent calls should return same passphrase"
+        )
+    }
+
+    @Test
+    fun hasPassphraseBeforeGeneration() {
+        // Act: Check if passphrase exists before generation
+        val hasBefore = DatabaseEncryption.hasPassphrase(context)
+
+        // Assert: Should return false before generation
+        assertFalse(hasBefore, "hasPassphrase() should return false before generation")
+    }
+
+    @Test
+    fun hasPassphraseAfterGeneration() {
+        // Arrange: Generate passphrase
+        DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Act: Check if passphrase exists
+        val hasAfter = DatabaseEncryption.hasPassphrase(context)
+
+        // Assert: Should return true after generation
+        assertTrue(hasAfter, "hasPassphrase() should return true after generation")
+    }
+
+    @Test
+    fun clearPassphrase() {
+        // Arrange: Generate passphrase
+        val original = DatabaseEncryption.getDatabasePassphrase(context)
+        assertNotNull(original)
+
+        // Act: Clear passphrase
+        DatabaseEncryption.clearPassphrase(context)
+
+        // Assert: hasPassphrase() should return false
+        assertFalse(
+            DatabaseEncryption.hasPassphrase(context),
+            "hasPassphrase() should return false after clear"
+        )
+
+        // Act: Generate new passphrase
+        val newPassphrase = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: New passphrase should be different from original
+        assertNotNull(newPassphrase)
+        assertFalse(
+            original.contentEquals(newPassphrase),
+            "New passphrase should be different after clear"
+        )
+    }
+
+    @Test
+    fun encryptedSharedPreferencesIntegration() {
+        // Act: Generate passphrase (triggers EncryptedSharedPreferences storage)
+        val passphrase = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: Passphrase should be non-null and correct size
+        assertNotNull(passphrase)
+        assertEquals(32, passphrase.size)
+
+        // Act: Verify persistence by clearing reference and re-fetching
+        val refetchedPassphrase = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: Should retrieve same passphrase from EncryptedSharedPreferences
+        assertTrue(
+            passphrase.contentEquals(refetchedPassphrase),
+            "EncryptedSharedPreferences should persist passphrase"
+        )
+    }
+
+    @Test
+    fun passphraseRandomness() {
+        // Arrange: Generate two independent passphrases (clear between)
+        val passphrase1 = DatabaseEncryption.getDatabasePassphrase(context)
+        DatabaseEncryption.clearPassphrase(context)
+        val passphrase2 = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: Passphrases should be different (SecureRandom generates unique values)
+        assertNotNull(passphrase1)
+        assertNotNull(passphrase2)
+        assertFalse(
+            passphrase1.contentEquals(passphrase2),
+            "Independent passphrases should be different"
+        )
+    }
+
+    @Test
+    fun passphraseLength() {
+        // Act: Generate passphrase
+        val passphrase = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: Should be exactly 32 bytes (256 bits)
+        assertEquals(
+            32,
+            passphrase.size,
+            "Passphrase must be 256-bit (32 bytes) for AES-256 encryption"
+        )
+    }
+
+    @Test
+    fun multipleCallsReturnSamePassphrase() {
+        // Arrange: Generate passphrase
+        val original = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Act: Call multiple times
+        val call2 = DatabaseEncryption.getDatabasePassphrase(context)
+        val call3 = DatabaseEncryption.getDatabasePassphrase(context)
+        val call4 = DatabaseEncryption.getDatabasePassphrase(context)
+
+        // Assert: All calls should return same passphrase
+        assertTrue(original.contentEquals(call2), "Call 2 should match original")
+        assertTrue(original.contentEquals(call3), "Call 3 should match original")
+        assertTrue(original.contentEquals(call4), "Call 4 should match original")
+    }
+}

@@ -1,0 +1,275 @@
+package com.daylink.app.auth
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.test.core.app.ApplicationProvider
+import com.daylink.app.data.User
+import com.daylink.app.data.UserDao
+import com.daylink.app.settings.AppSettings
+import io.mockk.*
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runTest
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class AuthenticationManagerTest {
+
+    private lateinit var context: Context
+    private lateinit var userDao: UserDao
+    private lateinit var authManager: AuthenticationManager
+    private lateinit var mockSharedPrefs: SharedPreferences
+    private lateinit var mockEditor: SharedPreferences.Editor
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        userDao = mockk()
+        
+        // Mock SharedPreferences
+        mockSharedPrefs = mockk()
+        mockEditor = mockk()
+        
+        mockkObject(AppSettings)
+        every { AppSettings.getLastAppVersion(any()) } returns "1.0.0"
+        every { AppSettings.getRememberLogin(any()) } returns true
+        every { AppSettings.isAuthenticated(any()) } returns false
+        every { AppSettings.setAuthenticated(any(), any()) } just Runs
+        every { AppSettings.setRememberLogin(any(), any()) } just Runs
+        every { AppSettings.setCurrentUsername(any(), any()) } just Runs
+        every { AppSettings.setLastAppVersion(any(), any()) } just Runs
+        every { AppSettings.getCurrentUsername(any()) } returns ""
+        every { AppSettings.clearAuthenticationData(any()) } just Runs
+        
+        coEvery { userDao.insertUser(any()) } just Runs
+        coEvery { userDao.updateLoginStatus(any()) } just Runs
+        coEvery { userDao.updateUsername(any()) } just Runs
+        coEvery { userDao.updatePassword(any()) } just Runs
+        coEvery { userDao.getUser() } returns null
+        every { userDao.getUserFlow() } returns flowOf(null)
+        
+        authManager = AuthenticationManager(context, userDao)
+    }
+
+    @Test
+    fun `needsAuthentication returns true when rememberLogin is false`() = runTest {
+        every { AppSettings.getRememberLogin(any()) } returns false
+        
+        val result = authManager.needsAuthentication()
+        
+        assertTrue(result)
+    }
+
+    @Test
+    fun `needsAuthentication returns true when app version changed`() = runTest {
+        every { AppSettings.getRememberLogin(any()) } returns true
+        every { AppSettings.getLastAppVersion(any()) } returns "0.9.0"
+        every { AppSettings.isAuthenticated(any()) } returns true
+        
+        val result = authManager.needsAuthentication()
+        
+        assertTrue(result)
+    }
+
+    @Test
+    fun `needsAuthentication returns true when not authenticated`() = runTest {
+        every { AppSettings.getRememberLogin(any()) } returns true
+        every { AppSettings.getLastAppVersion(any()) } returns "1.0.0"
+        every { AppSettings.isAuthenticated(any()) } returns false
+        
+        val result = authManager.needsAuthentication()
+        
+        assertTrue(result)
+    }
+
+    @Test
+    fun `needsAuthentication returns false when authenticated and same version`() = runTest {
+        every { AppSettings.getRememberLogin(any()) } returns true
+        every { AppSettings.getLastAppVersion(any()) } returns "1.0.0"
+        every { AppSettings.isAuthenticated(any()) } returns true
+        
+        val result = authManager.needsAuthentication()
+        
+        assertFalse(result)
+    }
+
+    @Test
+    fun `login succeeds with any valid credentials for new user`() = runTest {
+        coEvery { userDao.getUser() } returns null
+        
+        val result = authManager.login("myuser", "mypass", true)
+        
+        assertTrue(result)
+        verify { AppSettings.setAuthenticated(context, true) }
+        verify { AppSettings.setRememberLogin(context, true) }
+        verify { AppSettings.setCurrentUsername(context, "myuser") }
+        coVerify { userDao.insertUser(any()) }
+    }
+
+    @Test
+    fun `login succeeds with correct credentials for existing user`() = runTest {
+        val existingUser = User(1, "testuser", "testpass", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns existingUser
+        
+        val result = authManager.login("testuser", "testpass", true)
+        
+        assertTrue(result)
+        verify { AppSettings.setAuthenticated(context, true) }
+    }
+
+    @Test
+    fun `login fails with wrong credentials for existing user`() = runTest {
+        val existingUser = User(1, "testuser", "testpass", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns existingUser
+        
+        val result = authManager.login("testuser", "wrongpass", true)
+        
+        assertFalse(result)
+        verify(exactly = 0) { AppSettings.setAuthenticated(context, true) }
+    }
+
+    @Test
+    fun `login fails with blank credentials for new user`() = runTest {
+        coEvery { userDao.getUser() } returns null
+        
+        val result = authManager.login("", "", true)
+        
+        assertFalse(result)
+    }
+
+    @Test
+    fun `register succeeds with any valid credentials`() = runTest {
+        coEvery { userDao.getUser() } returns null
+        
+        val result = authManager.register("newuser", "newpass", true)
+        
+        assertTrue(result)
+        verify { AppSettings.setAuthenticated(context, true) }
+    }
+
+    @Test
+    fun `register fails with blank credentials`() = runTest {
+        coEvery { userDao.getUser() } returns null
+        
+        val result = authManager.register("", "", true)
+        
+        assertFalse(result)
+    }
+
+    @Test
+    fun `logout clears authentication data`() = runTest {
+        authManager.logout()
+        
+        verify { AppSettings.clearAuthenticationData(context) }
+        coVerify { userDao.updateLoginStatus(false) }
+    }
+
+    @Test
+    fun `getCurrentUser returns null when not authenticated`() = runTest {
+        every { AppSettings.isAuthenticated(any()) } returns false
+        
+        val result = authManager.getCurrentUser()
+        
+        assertNull(result)
+    }
+
+    @Test
+    fun `getCurrentUser returns user when authenticated`() = runTest {
+        every { AppSettings.isAuthenticated(any()) } returns true
+        val mockUser = User(1, "test", "test123", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns mockUser
+        
+        val result = authManager.getCurrentUser()
+        
+        assertEquals(mockUser, result)
+    }
+
+    @Test
+    fun `getCurrentUsername returns current username`() {
+        every { AppSettings.getCurrentUsername(any()) } returns "test"
+        
+        val result = authManager.getCurrentUsername()
+        
+        assertEquals("test", result)
+    }
+
+    @Test
+    fun `updateUsername succeeds with any non-blank username`() = runTest {
+        val result = authManager.updateUsername("newusername")
+        
+        assertTrue(result)
+        verify { AppSettings.setCurrentUsername(context, "newusername") }
+        coVerify { userDao.updateUsername("newusername") }
+    }
+
+    @Test
+    fun `updateUsername fails with blank username`() = runTest {
+        val result = authManager.updateUsername("")
+        
+        assertFalse(result)
+        verify(exactly = 0) { AppSettings.setCurrentUsername(context, "") }
+    }
+
+    @Test
+    fun `changePassword succeeds with correct current password`() = runTest {
+        val existingUser = User(1, "testuser", "currentpass", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns existingUser
+        
+        val result = authManager.changePassword("currentpass", "newpass")
+        
+        assertTrue(result)
+        coVerify { userDao.updatePassword("newpass") }
+    }
+
+    @Test
+    fun `changePassword fails with wrong current password`() = runTest {
+        val existingUser = User(1, "testuser", "currentpass", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns existingUser
+        
+        val result = authManager.changePassword("wrongpass", "newpass")
+        
+        assertFalse(result)
+    }
+
+    @Test
+    fun `changePassword fails with blank new password`() = runTest {
+        val existingUser = User(1, "testuser", "currentpass", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns existingUser
+        
+        val result = authManager.changePassword("currentpass", "")
+        
+        assertFalse(result)
+    }
+
+    @Test
+    fun `validateCredentials returns true for valid credentials with existing user`() = runTest {
+        val existingUser = User(1, "testuser", "testpass", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns existingUser
+        
+        val result = authManager.validateCredentials("testuser", "testpass")
+        
+        assertTrue(result)
+    }
+
+    @Test
+    fun `validateCredentials returns true for any non-blank credentials with new user`() = runTest {
+        coEvery { userDao.getUser() } returns null
+        
+        val result = authManager.validateCredentials("anyuser", "anypass")
+        
+        assertTrue(result)
+    }
+
+    @Test
+    fun `validateCredentials returns false for invalid credentials with existing user`() = runTest {
+        val existingUser = User(1, "testuser", "testpass", true, true, "1.0.0")
+        coEvery { userDao.getUser() } returns existingUser
+        
+        val result = authManager.validateCredentials("testuser", "wrongpass")
+        
+        assertFalse(result)
+    }
+}

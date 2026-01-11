@@ -1,0 +1,258 @@
+package com.daylink.app.settings
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+
+class AppSettingsEnhancedTest {
+
+    private lateinit var context: Context
+    private lateinit var sharedPreferences: SharedPreferences
+    private lateinit var editor: SharedPreferences.Editor
+
+    @Before
+    fun setup() {
+        context = mockk()
+        sharedPreferences = mockk()
+        editor = mockk(relaxed = true)
+
+        every { context.getSharedPreferences("voice_assistant_prefs", Context.MODE_PRIVATE) } returns sharedPreferences
+        every { sharedPreferences.edit() } returns editor
+        every { editor.putString(any(), any()) } returns editor
+        every { editor.putFloat(any(), any()) } returns editor
+        every { editor.putInt(any(), any()) } returns editor
+        every { editor.putBoolean(any(), any()) } returns editor
+        every { editor.apply() } returns Unit
+    }
+
+    // Voice Speed Tests
+    @Test
+    fun `getVoiceSpeed returns default value when not set`() {
+        every { sharedPreferences.getFloat("voice_speed", 1.0f) } returns 1.0f
+
+        val result = AppSettings.getVoiceSpeed(context)
+
+        assertEquals(1.0f, result, 0.01f)
+    }
+
+    @Test
+    fun `getVoiceSpeed returns saved value`() {
+        val savedSpeed = 1.5f
+        every { sharedPreferences.getFloat("voice_speed", 1.0f) } returns savedSpeed
+
+        val result = AppSettings.getVoiceSpeed(context)
+
+        assertEquals(savedSpeed, result, 0.01f)
+    }
+
+    @Test
+    fun `setVoiceSpeed saves value correctly`() {
+        val testSpeed = 2.0f
+
+        AppSettings.setVoiceSpeed(context, testSpeed)
+
+        verify { editor.putFloat("voice_speed", testSpeed) }
+        verify { editor.apply() }
+    }
+
+    @Test
+    fun `voice speed handles boundary values correctly`() {
+        // Test minimum speed
+        AppSettings.setVoiceSpeed(context, 0.5f)
+        verify { editor.putFloat("voice_speed", 0.5f) }
+
+        // Test maximum speed
+        AppSettings.setVoiceSpeed(context, 2.0f)
+        verify { editor.putFloat("voice_speed", 2.0f) }
+    }
+
+    // Main Color Tests
+    @Test
+    fun `getMainColor returns default purple when not set`() {
+        val defaultColor = 0xFF6200EE.toInt()
+        every { sharedPreferences.getInt("main_color", defaultColor) } returns defaultColor
+
+        val result = AppSettings.getMainColor(context)
+
+        assertEquals(defaultColor, result)
+    }
+
+    @Test
+    fun `getMainColor returns saved color`() {
+        val blueColor = 0xFF2196F3.toInt()
+        every { sharedPreferences.getInt("main_color", any()) } returns blueColor
+
+        val result = AppSettings.getMainColor(context)
+
+        assertEquals(blueColor, result)
+    }
+
+    @Test
+    fun `setMainColor saves color correctly`() {
+        val greenColor = 0xFF4CAF50.toInt()
+
+        AppSettings.setMainColor(context, greenColor)
+
+        verify { editor.putInt("main_color", greenColor) }
+        verify { editor.apply() }
+    }
+
+    @Test
+    fun `getColorOptions returns all predefined colors`() {
+        val colorOptions = AppSettings.getColorOptions()
+
+        assertEquals(8, colorOptions.size)
+        
+        val expectedColors = listOf(
+            "Purple" to 0xFF6200EE.toInt(),
+            "Blue" to 0xFF2196F3.toInt(),
+            "Green" to 0xFF4CAF50.toInt(),
+            "Orange" to 0xFFFF9800.toInt(),
+            "Red" to 0xFFF44336.toInt(),
+            "Teal" to 0xFF009688.toInt(),
+            "Pink" to 0xFFE91E63.toInt(),
+            "Indigo" to 0xFF3F51B5.toInt()
+        )
+
+        assertEquals(expectedColors, colorOptions)
+    }
+
+    // Wake Word Tests
+    @Test
+    fun `isWakeWordEnabled returns false by default`() {
+        every { sharedPreferences.getBoolean("wake_word_enabled", false) } returns false
+
+        val result = AppSettings.isWakeWordEnabled(context)
+
+        assertFalse(result)
+    }
+
+    @Test
+    fun `isWakeWordEnabled returns saved value`() {
+        every { sharedPreferences.getBoolean("wake_word_enabled", false) } returns true
+
+        val result = AppSettings.isWakeWordEnabled(context)
+
+        assertTrue(result)
+    }
+
+    @Test
+    fun `setWakeWordEnabled saves value correctly`() {
+        AppSettings.setWakeWordEnabled(context, true)
+
+        verify { editor.putBoolean("wake_word_enabled", true) }
+        verify { editor.apply() }
+    }
+
+    @Test
+    fun `getCustomWakeWord returns default when not set`() {
+        every { sharedPreferences.getString("custom_wake_word", "hey assistant") } returns "hey assistant"
+
+        val result = AppSettings.getCustomWakeWord(context)
+
+        assertEquals("hey assistant", result)
+    }
+
+    @Test
+    fun `getCustomWakeWord returns saved value`() {
+        val customWakeWord = "ok assistant"
+        every { sharedPreferences.getString("custom_wake_word", "hey assistant") } returns customWakeWord
+
+        val result = AppSettings.getCustomWakeWord(context)
+
+        assertEquals(customWakeWord, result)
+    }
+
+    @Test
+    fun `getCustomWakeWord handles null return`() {
+        every { sharedPreferences.getString("custom_wake_word", "hey assistant") } returns null
+
+        val result = AppSettings.getCustomWakeWord(context)
+
+        assertEquals("hey assistant", result)
+    }
+
+    @Test
+    fun `setCustomWakeWord saves value correctly`() {
+        val wakeWord = "hello assistant"
+
+        AppSettings.setCustomWakeWord(context, wakeWord)
+
+        verify { editor.putString("custom_wake_word", wakeWord) }
+        verify { editor.apply() }
+    }
+
+    // Integration Tests
+    @Test
+    fun `all settings work together correctly`() {
+        // Setup mock returns for all settings
+        every { sharedPreferences.getFloat("voice_speed", 1.0f) } returns 1.8f
+        every { sharedPreferences.getInt("main_color", any()) } returns 0xFF4CAF50.toInt()
+        every { sharedPreferences.getBoolean("wake_word_enabled", false) } returns true
+        every { sharedPreferences.getString("custom_wake_word", "hey assistant") } returns "jarvis"
+
+        // Test all getters
+        assertEquals(1.8f, AppSettings.getVoiceSpeed(context), 0.01f)
+        assertEquals(0xFF4CAF50.toInt(), AppSettings.getMainColor(context))
+        assertTrue(AppSettings.isWakeWordEnabled(context))
+        assertEquals("jarvis", AppSettings.getCustomWakeWord(context))
+    }
+
+    @Test
+    fun `settings persist across different preference keys`() {
+        // Set multiple settings
+        AppSettings.setVoiceSpeed(context, 1.3f)
+        AppSettings.setMainColor(context, 0xFF009688.toInt())
+        AppSettings.setWakeWordEnabled(context, true)
+        AppSettings.setCustomWakeWord(context, "computer")
+
+        // Verify all were saved with correct keys
+        verify { editor.putFloat("voice_speed", 1.3f) }
+        verify { editor.putInt("main_color", 0xFF009688.toInt()) }
+        verify { editor.putBoolean("wake_word_enabled", true) }
+        verify { editor.putString("custom_wake_word", "computer") }
+        verify(exactly = 4) { editor.apply() }
+    }
+
+    @Test
+    fun `color options contain valid hex colors`() {
+        val colorOptions = AppSettings.getColorOptions()
+
+        colorOptions.forEach { (name, colorValue) ->
+            // Verify name is not empty
+            assertTrue("Color name should not be empty", name.isNotEmpty())
+            
+            // Verify color value is a valid color (alpha should be FF)
+            val alpha = (colorValue shr 24) and 0xFF
+            assertEquals("Alpha should be FF for opaque colors", 0xFF, alpha)
+            
+            // Verify we can create a Compose Color from it
+            val color = Color(colorValue)
+            assertNotNull("Should be able to create Color from value", color)
+        }
+    }
+
+    @Test
+    fun `wake word settings handle edge cases`() {
+        // Test empty wake word
+        AppSettings.setCustomWakeWord(context, "")
+        verify { editor.putString("custom_wake_word", "") }
+
+        // Test very long wake word
+        val longWakeWord = "this is a very long wake word phrase that someone might set"
+        AppSettings.setCustomWakeWord(context, longWakeWord)
+        verify { editor.putString("custom_wake_word", longWakeWord) }
+
+        // Test wake word with special characters
+        val specialWakeWord = "hey-assistant_2024!"
+        AppSettings.setCustomWakeWord(context, specialWakeWord)
+        verify { editor.putString("custom_wake_word", specialWakeWord) }
+    }
+}

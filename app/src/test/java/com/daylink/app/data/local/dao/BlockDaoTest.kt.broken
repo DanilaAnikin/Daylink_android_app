@@ -1,0 +1,328 @@
+// test/data/local/dao/BlockDaoTest.kt
+package com.daylink.app.data.local.dao
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daylink.app.data.AppDatabase
+import com.daylink.app.data.local.entities.BlockEntity
+import com.daylink.app.data.local.entities.PageEntity
+import com.daylink.app.data.local.entities.SpaceEntity
+import com.daylink.app.data.local.entities.WorkspaceEntity
+import com.daylink.app.data.local.enums.BlockType
+import com.daylink.app.data.local.enums.SyncStatus
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+/**
+ * Unit tests for BlockDao
+ *
+ * ## Feature 020: Notion-Inspired UI Refactoring
+ * Tests block CRUD operations, sorting, and cascade deletion.
+ *
+ * ## Test Coverage
+ * - Insert and retrieve single block
+ * - Blocks sorted by sortOrder
+ * - Get blocks by page (LIMIT 200)
+ * - Update block content
+ * - Delete block
+ * - Cascade delete when page deleted
+ * - Get max sort order for page
+ *
+ * ## Test Environment
+ * - In-memory database (fast, no persistence)
+ * - Coroutines test scope
+ * - No encryption (Room.inMemoryDatabaseBuilder doesn't need SQLCipher)
+ */
+@RunWith(AndroidJUnit4::class)
+class BlockDaoTest {
+
+    private lateinit var database: AppDatabase
+    private lateinit var blockDao: BlockDao
+    private lateinit var pageDao: PageDao
+    private lateinit var spaceDao: SpaceDao
+    private lateinit var workspaceDao: WorkspaceDao
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+
+        blockDao = database.blockDao()
+        pageDao = database.pageDao()
+        spaceDao = database.spaceDao()
+        workspaceDao = database.workspaceDao()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun insertAndRetrieveBlock() = runTest {
+        // Arrange: Create parent hierarchy
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+
+        val block = BlockEntity(
+            id = "block-1",
+            pageId = page.id,
+            type = BlockType.PARAGRAPH,
+            content = "Test paragraph content",
+            sortOrder = 0,
+            formatting = null,
+            metadata = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+
+        // Act: Insert and retrieve
+        blockDao.insert(block)
+        val retrieved = blockDao.getById(block.id)
+
+        // Assert
+        assertNotNull(retrieved)
+        assertEquals(block.id, retrieved.id)
+        assertEquals(block.pageId, retrieved.pageId)
+        assertEquals(block.type, retrieved.type)
+        assertEquals(block.content, retrieved.content)
+        assertEquals(block.sortOrder, retrieved.sortOrder)
+    }
+
+    @Test
+    fun blocksSortedByOrder() = runTest {
+        // Arrange: Create parent hierarchy
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+
+        val blocks = listOf(
+            createTestBlock(page.id, "block-1", BlockType.PARAGRAPH, "Third", sortOrder = 2),
+            createTestBlock(page.id, "block-2", BlockType.HEADING_1, "First", sortOrder = 0),
+            createTestBlock(page.id, "block-3", BlockType.HEADING_2, "Second", sortOrder = 1)
+        )
+
+        // Act: Insert in random order
+        blocks.forEach { blockDao.insert(it) }
+
+        // Retrieve sorted
+        val retrieved = blockDao.getBlocksByPage(page.id).first()
+
+        // Assert: Should be ordered by sortOrder (0, 1, 2)
+        assertEquals(3, retrieved.size)
+        assertEquals(0, retrieved[0].sortOrder)
+        assertEquals(1, retrieved[1].sortOrder)
+        assertEquals(2, retrieved[2].sortOrder)
+        assertEquals("First", retrieved[0].content)
+        assertEquals("Second", retrieved[1].content)
+        assertEquals("Third", retrieved[2].content)
+    }
+
+    @Test
+    fun getBlocksByPageLimit200() = runTest {
+        // Arrange: Create page with 250 blocks
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+
+        val blocks = (0 until 250).map { i ->
+            createTestBlock(page.id, "block-$i", BlockType.PARAGRAPH, "Content $i", sortOrder = i)
+        }
+
+        // Act: Insert all blocks
+        blocks.forEach { blockDao.insert(it) }
+
+        // Retrieve (should be limited to 200)
+        val retrieved = blockDao.getBlocksByPage(page.id).first()
+
+        // Assert: Only first 200 blocks returned
+        assertEquals(200, retrieved.size)
+        assertEquals(0, retrieved.first().sortOrder)
+        assertEquals(199, retrieved.last().sortOrder)
+    }
+
+    @Test
+    fun updateBlockContent() = runTest {
+        // Arrange
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+        val block = createTestBlock(page.id, "block-1", BlockType.PARAGRAPH, "Original content")
+
+        blockDao.insert(block)
+
+        // Act: Update content
+        val updated = block.copy(content = "Updated content", updatedAt = System.currentTimeMillis())
+        blockDao.update(updated)
+
+        val retrieved = blockDao.getById(block.id)
+
+        // Assert
+        assertNotNull(retrieved)
+        assertEquals("Updated content", retrieved.content)
+    }
+
+    @Test
+    fun deleteBlock() = runTest {
+        // Arrange
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+        val block = createTestBlock(page.id, "block-1", BlockType.PARAGRAPH, "Test content")
+
+        blockDao.insert(block)
+
+        // Act: Delete
+        blockDao.delete(block)
+
+        val retrieved = blockDao.getById(block.id)
+
+        // Assert: Block should be gone
+        assertNull(retrieved)
+    }
+
+    @Test
+    fun cascadeDeleteWhenPageDeleted() = runTest {
+        // Arrange: Create page with multiple blocks
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+
+        val blocks = listOf(
+            createTestBlock(page.id, "block-1", BlockType.HEADING_1, "Title"),
+            createTestBlock(page.id, "block-2", BlockType.PARAGRAPH, "Content")
+        )
+
+        blocks.forEach { blockDao.insert(it) }
+
+        // Act: Delete page (should cascade to blocks)
+        pageDao.delete(page)
+
+        // Assert: Blocks should be deleted
+        val retrievedBlocks = blockDao.getBlocksByPage(page.id).first()
+        assertEquals(0, retrievedBlocks.size)
+    }
+
+    @Test
+    fun getMaxSortOrder() = runTest {
+        // Arrange
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+
+        val blocks = listOf(
+            createTestBlock(page.id, "block-1", BlockType.PARAGRAPH, "First", sortOrder = 0),
+            createTestBlock(page.id, "block-2", BlockType.PARAGRAPH, "Second", sortOrder = 1),
+            createTestBlock(page.id, "block-3", BlockType.PARAGRAPH, "Third", sortOrder = 5)  // Gap
+        )
+
+        blocks.forEach { blockDao.insert(it) }
+
+        // Act
+        val maxSortOrder = blockDao.getMaxSortOrder(page.id)
+
+        // Assert: Should return 5 (highest sortOrder)
+        assertEquals(5, maxSortOrder)
+    }
+
+    @Test
+    fun getMaxSortOrderEmptyPage() = runTest {
+        // Arrange: Page with no blocks
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(workspace.id, space.id)
+
+        // Act
+        val maxSortOrder = blockDao.getMaxSortOrder(page.id)
+
+        // Assert: Should return null
+        assertNull(maxSortOrder)
+    }
+
+    // Helper functions
+
+    private suspend fun createTestWorkspace(): WorkspaceEntity {
+        val workspace = WorkspaceEntity(
+            id = "workspace-1",
+            name = "Test Workspace",
+            icon = null,
+            coverImageUrl = null,
+            storageQuotaGb = 100.0,
+            ownerId = "user-1",
+            createdAt = System.currentTimeMillis(),
+            isArchived = false,
+            lastFetchedAt = null
+        )
+        workspaceDao.insert(workspace)
+        return workspace
+    }
+
+    private suspend fun createTestSpace(workspaceId: String): SpaceEntity {
+        val space = SpaceEntity(
+            id = "space-1",
+            workspaceId = workspaceId,
+            name = "Test Space",
+            icon = "📁",
+            sortOrder = 0,
+            isExpanded = true,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = SyncStatus.SYNCED
+        )
+        spaceDao.insert(space)
+        return space
+    }
+
+    private suspend fun createTestPage(workspaceId: String, spaceId: String): PageEntity {
+        val page = PageEntity(
+            id = "page-1",
+            workspaceId = workspaceId,
+            spaceId = spaceId,
+            projectId = null,
+            parentPageId = null,
+            title = "Test Page",
+            icon = "📝",
+            coverImageUrl = null,
+            nestingLevel = 0,
+            isFavorite = false,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = SyncStatus.SYNCED,
+            encryptedContent = null
+        )
+        pageDao.insert(page)
+        return page
+    }
+
+    private fun createTestBlock(
+        pageId: String,
+        id: String,
+        type: BlockType,
+        content: String,
+        sortOrder: Int = 0
+    ): BlockEntity {
+        return BlockEntity(
+            id = id,
+            pageId = pageId,
+            type = type,
+            content = content,
+            sortOrder = sortOrder,
+            formatting = null,
+            metadata = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+}

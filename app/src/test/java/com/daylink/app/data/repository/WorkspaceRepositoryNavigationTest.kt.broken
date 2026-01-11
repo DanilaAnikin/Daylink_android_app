@@ -1,0 +1,365 @@
+package com.daylink.app.data.repository
+
+import com.daylink.app.data.local.dao.PageDao
+import com.daylink.app.data.local.dao.ProjectDao
+import com.daylink.app.data.local.dao.SpaceDao
+import com.daylink.app.data.local.dao.WorkspaceDao
+import com.daylink.app.data.local.entities.SpaceEntity
+import com.daylink.app.data.local.entities.WorkspaceEntity
+import com.daylink.app.data.local.entities.PageEntity
+import com.daylink.app.data.local.entities.ProjectEntity
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runTest
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+
+/**
+ * WorkspaceRepositoryNavigationTest - Unit tests for navigation hierarchy methods
+ *
+ * Tests:
+ * - getWorkspaceHierarchy returns workspace and spaces
+ * - toggleNodeExpansion updates isExpanded state
+ * - getProjectsForSpace returns correct projects
+ * - getPagesForProject returns correct pages
+ * - getChildPages returns nested pages
+ * - Offline behavior with cached data
+ *
+ * Part of Feature 020: Phase 3 - User Story 1 (Navigate Workspace Hierarchy)
+ *
+ * NOTE: This test focuses on navigation-specific methods. General workspace
+ * repository tests are in WorkspaceRepositoryTest.kt
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class WorkspaceRepositoryNavigationTest {
+
+    @Mock
+    private lateinit var workspaceDao: WorkspaceDao
+
+    @Mock
+    private lateinit var spaceDao: SpaceDao
+
+    @Mock
+    private lateinit var projectDao: ProjectDao
+
+    @Mock
+    private lateinit var pageDao: PageDao
+
+    private lateinit var repository: WorkspaceRepositoryNavigation
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        repository = WorkspaceRepositoryNavigation(
+            workspaceDao,
+            spaceDao,
+            projectDao,
+            pageDao
+        )
+    }
+
+    @Test
+    fun `getWorkspaceHierarchy returns workspace and spaces`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val workspace = WorkspaceEntity(
+            id = workspaceId,
+            name = "My Workspace",
+            icon = "🏢",
+            coverImageUrl = null,
+            storageQuotaGb = 100.0,
+            ownerId = "user-123",
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        )
+        val spaces = listOf(
+            SpaceEntity(
+                id = "space-1",
+                workspaceId = workspaceId,
+                name = "Space 1",
+                icon = "📁",
+                sortOrder = 0,
+                isExpanded = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = "synced"
+            ),
+            SpaceEntity(
+                id = "space-2",
+                workspaceId = workspaceId,
+                name = "Space 2",
+                icon = "🗂️",
+                sortOrder = 1,
+                isExpanded = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = "synced"
+            )
+        )
+
+        `when`(workspaceDao.getByIdFlow(workspaceId)).thenReturn(flowOf(workspace))
+        `when`(spaceDao.getByWorkspace(workspaceId)).thenReturn(flowOf(spaces))
+
+        // Act
+        val result = repository.getWorkspaceHierarchy(workspaceId).first()
+
+        // Assert
+        assertNotNull(result)
+        assertEquals(workspace, result.first)
+        assertEquals(spaces, result.second)
+        assertEquals(2, result.second.size)
+        // Verify spaces are sorted by sortOrder
+        assertEquals("space-1", result.second[0].id)
+        assertEquals("space-2", result.second[1].id)
+    }
+
+    @Test
+    fun `getWorkspaceHierarchy handles null workspace`() = runTest {
+        // Arrange
+        val workspaceId = "ws-nonexistent"
+        `when`(workspaceDao.getByIdFlow(workspaceId)).thenReturn(flowOf(null))
+        `when`(spaceDao.getByWorkspace(workspaceId)).thenReturn(flowOf(emptyList()))
+
+        // Act
+        val result = repository.getWorkspaceHierarchy(workspaceId).first()
+
+        // Assert
+        assertEquals(null, result.first)
+        assertEquals(0, result.second.size)
+    }
+
+    @Test
+    fun `toggleNodeExpansion updates isExpanded state`() = runTest {
+        // Arrange
+        val spaceId = "space-123"
+        val space = SpaceEntity(
+            id = spaceId,
+            workspaceId = "ws-123",
+            name = "Test Space",
+            icon = "📁",
+            sortOrder = 0,
+            isExpanded = false,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = "synced"
+        )
+
+        `when`(spaceDao.getByIdFlow(spaceId)).thenReturn(flowOf(space))
+
+        // Act
+        repository.toggleNodeExpansion(spaceId, isExpanded = true)
+
+        // Assert
+        verify(spaceDao).setExpanded(spaceId, true)
+    }
+
+    @Test
+    fun `toggleNodeExpansion with false collapses node`() = runTest {
+        // Arrange
+        val spaceId = "space-123"
+
+        // Act
+        repository.toggleNodeExpansion(spaceId, isExpanded = false)
+
+        // Assert
+        verify(spaceDao).setExpanded(spaceId, false)
+    }
+
+    @Test
+    fun `getProjectsForSpace returns correct projects`() = runTest {
+        // Arrange
+        val spaceId = "space-123"
+        val projects = listOf(
+            ProjectEntity(
+                id = "project-1",
+                workspaceId = "ws-123",
+                spaceId = spaceId,
+                name = "Project 1",
+                description = "Description 1",
+                status = "active",
+                priority = "high",
+                startDate = null,
+                dueDate = null,
+                ownerId = "user-123",
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+
+        `when`(projectDao.getBySpace(spaceId)).thenReturn(flowOf(projects))
+
+        // Act
+        val result = repository.getProjectsForSpace(spaceId).first()
+
+        // Assert
+        assertEquals(1, result.size)
+        assertEquals("project-1", result[0].id)
+        assertEquals(spaceId, result[0].spaceId)
+    }
+
+    @Test
+    fun `getPagesForProject returns correct pages`() = runTest {
+        // Arrange
+        val projectId = "project-123"
+        val pages = listOf(
+            PageEntity(
+                id = "page-1",
+                workspaceId = "ws-123",
+                spaceId = "space-123",
+                projectId = projectId,
+                parentPageId = null,
+                title = "Page 1",
+                icon = "📄",
+                coverImageUrl = null,
+                nestingLevel = 0,
+                isFavorite = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = "synced",
+                encryptedContent = null
+            )
+        )
+
+        `when`(pageDao.getByProject(projectId)).thenReturn(flowOf(pages))
+
+        // Act
+        val result = repository.getPagesForProject(projectId).first()
+
+        // Assert
+        assertEquals(1, result.size)
+        assertEquals("page-1", result[0].id)
+        assertEquals(projectId, result[0].projectId)
+    }
+
+    @Test
+    fun `getChildPages returns nested pages`() = runTest {
+        // Arrange
+        val parentPageId = "page-parent"
+        val childPages = listOf(
+            PageEntity(
+                id = "page-child-1",
+                workspaceId = "ws-123",
+                spaceId = "space-123",
+                projectId = "project-123",
+                parentPageId = parentPageId,
+                title = "Child Page 1",
+                icon = "📄",
+                coverImageUrl = null,
+                nestingLevel = 1,
+                isFavorite = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = "synced",
+                encryptedContent = null
+            ),
+            PageEntity(
+                id = "page-child-2",
+                workspaceId = "ws-123",
+                spaceId = "space-123",
+                projectId = "project-123",
+                parentPageId = parentPageId,
+                title = "Child Page 2",
+                icon = "📄",
+                coverImageUrl = null,
+                nestingLevel = 1,
+                isFavorite = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = "synced",
+                encryptedContent = null
+            )
+        )
+
+        `when`(pageDao.getByParentPage(parentPageId)).thenReturn(flowOf(childPages))
+
+        // Act
+        val result = repository.getChildPages(parentPageId).first()
+
+        // Assert
+        assertEquals(2, result.size)
+        assertEquals(parentPageId, result[0].parentPageId)
+        assertEquals(parentPageId, result[1].parentPageId)
+    }
+
+    @Test
+    fun `getWorkspaceHierarchy handles offline with cached data`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val cachedWorkspace = WorkspaceEntity(
+            id = workspaceId,
+            name = "Cached Workspace",
+            icon = "📦",
+            coverImageUrl = null,
+            storageQuotaGb = 100.0,
+            ownerId = "user-123",
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        )
+        val cachedSpaces = listOf(
+            SpaceEntity(
+                id = "space-cached",
+                workspaceId = workspaceId,
+                name = "Cached Space",
+                icon = "📁",
+                sortOrder = 0,
+                isExpanded = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = "synced"
+            )
+        )
+
+        `when`(workspaceDao.getByIdFlow(workspaceId)).thenReturn(flowOf(cachedWorkspace))
+        `when`(spaceDao.getByWorkspace(workspaceId)).thenReturn(flowOf(cachedSpaces))
+
+        // Act
+        val result = repository.getWorkspaceHierarchy(workspaceId).first()
+
+        // Assert - Should return cached data even offline
+        assertNotNull(result.first)
+        assertEquals("Cached Workspace", result.first?.name)
+        assertEquals(1, result.second.size)
+        assertEquals("Cached Space", result.second[0].name)
+    }
+
+    @Test
+    fun `getWorkspaces returns all workspaces`() = runTest {
+        // Arrange
+        val workspaces = listOf(
+            WorkspaceEntity(
+                id = "ws-1",
+                name = "Workspace 1",
+                icon = "🏢",
+                coverImageUrl = null,
+                storageQuotaGb = 100.0,
+                ownerId = "user-123",
+                createdAt = 1000L,
+                isArchived = false
+            ),
+            WorkspaceEntity(
+                id = "ws-2",
+                name = "Workspace 2",
+                icon = "🏭",
+                coverImageUrl = null,
+                storageQuotaGb = 100.0,
+                ownerId = "user-123",
+                createdAt = 2000L,
+                isArchived = false
+            )
+        )
+
+        `when`(workspaceDao.observeWorkspaces()).thenReturn(flowOf(workspaces))
+
+        // Act
+        val result = repository.getWorkspaces().first()
+
+        // Assert
+        assertEquals(2, result.size)
+    }
+}

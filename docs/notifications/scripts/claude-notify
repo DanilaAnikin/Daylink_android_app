@@ -1,0 +1,23 @@
+#!/bin/bash
+################################################################################
+# claude-notify - Wrapper script for easy Claude Code notifications
+#
+# This is a simple wrapper around notify-claude-completion.sh that can be
+# symlinked to /usr/local/bin for system-wide access.
+#
+# Usage:
+#   claude-notify "Your message here"
+#   claude-notify "Task completed" --verbose
+#
+# Installation:
+#   sudo ln -s /home/anakin/programming/daylink/scripts/claude-notify /usr/local/bin/claude-notify
+#
+# Then use from anywhere:
+#   claude-notify "Notification from anywhere!"
+################################################################################
+
+# Get the directory where this script is located
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Call the main notification script
+exec "$SCRIPT_DIR/notify-claude-completion.sh" "$@"

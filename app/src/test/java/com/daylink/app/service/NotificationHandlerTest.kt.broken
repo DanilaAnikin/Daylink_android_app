@@ -1,0 +1,263 @@
+package com.daylink.app.service
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.daylink.app.MainActivity
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Unit test for NotificationHandler (T092)
+ * Tests notification payload parsing, deep link intent creation, and notification display
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class NotificationHandlerTest {
+
+    private lateinit var context: Context
+    private lateinit var notificationHandler: NotificationHandler
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        notificationHandler = NotificationHandler(context)
+    }
+
+    @Test
+    fun `test parse task assigned notification payload`() {
+        // Arrange
+        val payload = mapOf(
+            "type" to "task_assigned",
+            "task_id" to "123",
+            "task_title" to "Review PR #456",
+            "project_name" to "Q4 Launch",
+            "assigned_by" to "John Doe"
+        )
+
+        // Act
+        val result = notificationHandler.parseNotificationPayload(payload)
+
+        // Assert
+        assertTrue(result is NotificationData.TaskAssigned)
+        val taskAssigned = result as NotificationData.TaskAssigned
+        assertEquals("123", taskAssigned.taskId)
+        assertEquals("Review PR #456", taskAssigned.taskTitle)
+        assertEquals("Q4 Launch", taskAssigned.projectName)
+        assertEquals("John Doe", taskAssigned.assignedBy)
+    }
+
+    @Test
+    fun `test parse mention in comment notification payload`() {
+        // Arrange
+        val payload = mapOf(
+            "type" to "mention_in_comment",
+            "task_id" to "456",
+            "task_title" to "Fix authentication bug",
+            "comment_text" to "@john can you review this?",
+            "mentioned_by" to "Alice Smith"
+        )
+
+        // Act
+        val result = notificationHandler.parseNotificationPayload(payload)
+
+        // Assert
+        assertTrue(result is NotificationData.MentionInComment)
+        val mention = result as NotificationData.MentionInComment
+        assertEquals("456", mention.taskId)
+        assertEquals("Fix authentication bug", mention.taskTitle)
+        assertEquals("@john can you review this?", mention.commentText)
+        assertEquals("Alice Smith", mention.mentionedBy)
+    }
+
+    @Test
+    fun `test parse task status changed notification payload`() {
+        // Arrange
+        val payload = mapOf(
+            "type" to "task_status_changed",
+            "task_id" to "789",
+            "task_title" to "Update database schema",
+            "new_status" to "IN_PROGRESS",
+            "changed_by" to "Bob Johnson"
+        )
+
+        // Act
+        val result = notificationHandler.parseNotificationPayload(payload)
+
+        // Assert
+        assertTrue(result is NotificationData.TaskStatusChanged)
+        val statusChanged = result as NotificationData.TaskStatusChanged
+        assertEquals("789", statusChanged.taskId)
+        assertEquals("Update database schema", statusChanged.taskTitle)
+        assertEquals("IN_PROGRESS", statusChanged.newStatus)
+        assertEquals("Bob Johnson", statusChanged.changedBy)
+    }
+
+    @Test
+    fun `test create deep link intent for task`() {
+        // Arrange
+        val taskId = "123"
+
+        // Act
+        val intent = notificationHandler.createDeepLinkIntent(
+            deepLink = "daylink://task/$taskId"
+        )
+
+        // Assert
+        assertNotNull(intent)
+        assertEquals(MainActivity::class.java.name, intent.component?.className)
+        assertEquals("daylink://task/$taskId", intent.data?.toString())
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+    }
+
+    @Test
+    fun `test create task assigned notification`() {
+        // Arrange
+        val taskId = "123"
+        val taskTitle = "Review PR #456"
+        val projectName = "Q4 Launch"
+
+        // Act
+        val notification = notificationHandler.createTaskAssignedNotification(
+            taskId = taskId,
+            taskTitle = taskTitle,
+            projectName = projectName
+        )
+
+        // Assert
+        assertNotNull(notification)
+        // Note: Full notification validation would require instrumented test
+    }
+
+    @Test
+    fun `test notification displays task title and project name`() {
+        // Arrange
+        val payload = mapOf(
+            "type" to "task_assigned",
+            "task_id" to "123",
+            "task_title" to "Review PR #456",
+            "project_name" to "Q4 Launch",
+            "assigned_by" to "John Doe"
+        )
+
+        // Act
+        val data = notificationHandler.parseNotificationPayload(payload)
+
+        // Assert
+        assertTrue(data is NotificationData.TaskAssigned)
+        val taskAssigned = data as NotificationData.TaskAssigned
+
+        // Verify notification title format
+        val expectedTitle = "Task Assigned: ${taskAssigned.taskTitle}"
+        val expectedBody = "Project: ${taskAssigned.projectName}"
+
+        assertEquals("Review PR #456", taskAssigned.taskTitle)
+        assertEquals("Q4 Launch", taskAssigned.projectName)
+    }
+
+    @Test
+    fun `test deep link intent uses correct scheme`() {
+        // Act
+        val intent = notificationHandler.createDeepLinkIntent("daylink://task/123")
+
+        // Assert
+        assertEquals("daylink", intent.data?.scheme)
+        assertEquals("task", intent.data?.host)
+        assertEquals("/123", intent.data?.path)
+    }
+
+    @Test
+    fun `test invalid notification type returns null`() {
+        // Arrange
+        val payload = mapOf(
+            "type" to "invalid_type",
+            "task_id" to "123"
+        )
+
+        // Act
+        val result = notificationHandler.parseNotificationPayload(payload)
+
+        // Assert
+        assertNull(result)
+    }
+}
+
+/**
+ * Sealed class representing different notification data types
+ */
+sealed class NotificationData {
+    data class TaskAssigned(
+        val taskId: String,
+        val taskTitle: String,
+        val projectName: String,
+        val assignedBy: String
+    ) : NotificationData()
+
+    data class MentionInComment(
+        val taskId: String,
+        val taskTitle: String,
+        val commentText: String,
+        val mentionedBy: String
+    ) : NotificationData()
+
+    data class TaskStatusChanged(
+        val taskId: String,
+        val taskTitle: String,
+        val newStatus: String,
+        val changedBy: String
+    ) : NotificationData()
+}
+
+/**
+ * Helper class for creating and managing notifications (T092)
+ * This will be implemented as part of the actual notification system
+ */
+class NotificationHandler(private val context: Context) {
+
+    fun parseNotificationPayload(payload: Map<String, String>): NotificationData? {
+        return when (payload["type"]) {
+            "task_assigned" -> NotificationData.TaskAssigned(
+                taskId = payload["task_id"] ?: return null,
+                taskTitle = payload["task_title"] ?: return null,
+                projectName = payload["project_name"] ?: return null,
+                assignedBy = payload["assigned_by"] ?: return null
+            )
+            "mention_in_comment" -> NotificationData.MentionInComment(
+                taskId = payload["task_id"] ?: return null,
+                taskTitle = payload["task_title"] ?: return null,
+                commentText = payload["comment_text"] ?: return null,
+                mentionedBy = payload["mentioned_by"] ?: return null
+            )
+            "task_status_changed" -> NotificationData.TaskStatusChanged(
+                taskId = payload["task_id"] ?: return null,
+                taskTitle = payload["task_title"] ?: return null,
+                newStatus = payload["new_status"] ?: return null,
+                changedBy = payload["changed_by"] ?: return null
+            )
+            else -> null
+        }
+    }
+
+    fun createDeepLinkIntent(deepLink: String): Intent {
+        return Intent(Intent.ACTION_VIEW).apply {
+            data = android.net.Uri.parse(deepLink)
+            setClass(context, MainActivity::class.java)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+    }
+
+    fun createTaskAssignedNotification(
+        taskId: String,
+        taskTitle: String,
+        projectName: String
+    ): android.app.Notification {
+        // Stub implementation - will be fully implemented in T094
+        return android.app.Notification()
+    }
+}

@@ -1,0 +1,283 @@
+package com.daylink.app.data.config
+
+import com.daylink.app.data.config.ValidationResult
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Test class for ValidationResult sealed class
+ *
+ * Tests ValidationResult variants and helper methods.
+ * These tests MUST FAIL until ValidationResult is implemented (TDD approach).
+ *
+ * Test Cases:
+ * 1. testIsSuccess_validResult_returnsTrue()
+ * 2. testIsSuccess_errorResults_returnsFalse()
+ * 3. testRequiresUserConfirmation_unreachable_returnsTrue()
+ * 4. testRequiresUserConfirmation_domainMismatch_returnsTrue()
+ * 5. testRequiresUserConfirmation_otherErrors_returnsFalse()
+ */
+class ValidationResultTest {
+
+    /**
+     * Test Case 1: isSuccess returns true for Valid result
+     */
+    @Test
+    fun testIsSuccess_validResult_returnsTrue() {
+        // Given: Valid result
+        val validResult = ValidationResult.Valid(
+            latencyMs = 150,
+            normalizedUrl = "https://example.com",
+            serverVersion = "1.0.0"
+        )
+
+        // When: Check if success
+        val isSuccess = validResult.isSuccess()
+
+        // Then: Should return true
+        assertTrue("Valid result should return isSuccess = true", isSuccess)
+    }
+
+    /**
+     * Test Case 2: isSuccess returns false for error results
+     */
+    @Test
+    fun testIsSuccess_errorResults_returnsFalse() {
+        // Given: Various error results
+        val errorResults = listOf(
+            ValidationResult.InvalidFormat(
+                message = "Invalid URL format",
+                field = ValidationResult.ValidationField.BACKEND_URL
+            ),
+            ValidationResult.Unreachable(
+                message = "Server unreachable",
+                errorType = ValidationResult.ConnectivityError.TIMEOUT,
+                retryable = true
+            ),
+            ValidationResult.Timeout(
+                message = "Connection timeout",
+                attemptedUrl = "http://example.com"
+            ),
+            ValidationResult.DomainMismatchWarning(
+                message = "Different domains",
+                backendDomain = "example.com",
+                frontendDomain = "other.com"
+            )
+        )
+
+        errorResults.forEach { result ->
+            // When: Check if success
+            val isSuccess = result.isSuccess()
+
+            // Then: Should return false
+            assertFalse(
+                "Error result ${result::class.simpleName} should return isSuccess = false",
+                isSuccess
+            )
+        }
+    }
+
+    /**
+     * Test Case 3: requiresUserConfirmation returns true for Unreachable
+     */
+    @Test
+    fun testRequiresUserConfirmation_unreachable_returnsTrue() {
+        // Given: Unreachable result
+        val unreachableResult = ValidationResult.Unreachable(
+            message = "Server cannot be reached",
+            errorType = ValidationResult.ConnectivityError.CONNECTION_REFUSED,
+            retryable = true
+        )
+
+        // When: Check if requires confirmation
+        val requiresConfirmation = unreachableResult.requiresUserConfirmation()
+
+        // Then: Should return true
+        assertTrue(
+            "Unreachable result should require user confirmation",
+            requiresConfirmation
+        )
+    }
+
+    /**
+     * Test Case 4: requiresUserConfirmation returns true for DomainMismatchWarning
+     */
+    @Test
+    fun testRequiresUserConfirmation_domainMismatch_returnsTrue() {
+        // Given: Domain mismatch warning
+        val mismatchResult = ValidationResult.DomainMismatchWarning(
+            message = "Backend and frontend domains differ",
+            backendDomain = "api.example.com",
+            frontendDomain = "frontend.other.com"
+        )
+
+        // When: Check if requires confirmation
+        val requiresConfirmation = mismatchResult.requiresUserConfirmation()
+
+        // Then: Should return true
+        assertTrue(
+            "Domain mismatch should require user confirmation",
+            requiresConfirmation
+        )
+    }
+
+    /**
+     * Test Case 5: requiresUserConfirmation returns false for other errors
+     */
+    @Test
+    fun testRequiresUserConfirmation_otherErrors_returnsFalse() {
+        // Given: Other error types
+        val otherErrors = listOf(
+            ValidationResult.InvalidFormat(
+                message = "Invalid format",
+                field = ValidationResult.ValidationField.FRONTEND_URL
+            ),
+            ValidationResult.Timeout(
+                message = "Timeout",
+                attemptedUrl = "http://example.com"
+            ),
+            ValidationResult.Valid(
+                latencyMs = 100,
+                normalizedUrl = "https://example.com"
+            )
+        )
+
+        otherErrors.forEach { result ->
+            // When: Check if requires confirmation
+            val requiresConfirmation = result.requiresUserConfirmation()
+
+            // Then: Should return false
+            assertFalse(
+                "${result::class.simpleName} should not require user confirmation",
+                requiresConfirmation
+            )
+        }
+    }
+
+    /**
+     * Test Case 6 (Additional): ValidationField enum values
+     */
+    @Test
+    fun testValidationField_hasCorrectValues() {
+        // Given: ValidationField enum
+        val fields = ValidationResult.ValidationField.values()
+
+        // Then: Should have expected values
+        assertTrue(
+            "Should have BACKEND_URL field",
+            fields.contains(ValidationResult.ValidationField.BACKEND_URL)
+        )
+        assertTrue(
+            "Should have FRONTEND_URL field",
+            fields.contains(ValidationResult.ValidationField.FRONTEND_URL)
+        )
+        assertTrue(
+            "Should have BOTH field",
+            fields.contains(ValidationResult.ValidationField.BOTH)
+        )
+        assertEquals("Should have exactly 3 fields", 3, fields.size)
+    }
+
+    /**
+     * Test Case 7 (Additional): ConnectivityError enum values
+     */
+    @Test
+    fun testConnectivityError_hasCorrectValues() {
+        // Given: ConnectivityError enum
+        val errors = ValidationResult.ConnectivityError.values()
+
+        // Then: Should have expected values
+        val expectedErrors = setOf(
+            ValidationResult.ConnectivityError.DNS_FAILURE,
+            ValidationResult.ConnectivityError.CONNECTION_REFUSED,
+            ValidationResult.ConnectivityError.TIMEOUT,
+            ValidationResult.ConnectivityError.SSL_ERROR,
+            ValidationResult.ConnectivityError.NETWORK_UNAVAILABLE,
+            ValidationResult.ConnectivityError.SERVER_ERROR
+        )
+
+        expectedErrors.forEach { expectedError ->
+            assertTrue(
+                "Should have ${expectedError.name} error type",
+                errors.contains(expectedError)
+            )
+        }
+    }
+
+    /**
+     * Test Case 8 (Additional): Valid result without server version
+     */
+    @Test
+    fun testValid_withoutServerVersion() {
+        // Given: Valid result without server version
+        val validResult = ValidationResult.Valid(
+            latencyMs = 200,
+            normalizedUrl = "https://example.com",
+            serverVersion = null
+        )
+
+        // Then: Should still be valid
+        assertTrue("Should be success", validResult.isSuccess())
+        assertNull("Server version should be null", validResult.serverVersion)
+    }
+
+    /**
+     * Test Case 9 (Additional): Exhaustive when expression test
+     */
+    @Test
+    fun testExhaustiveWhenExpression() {
+        // Given: All possible ValidationResult types
+        val results = listOf(
+            ValidationResult.Valid(latencyMs = 100, normalizedUrl = "https://example.com"),
+            ValidationResult.InvalidFormat("error", ValidationResult.ValidationField.BACKEND_URL),
+            ValidationResult.Unreachable("error", ValidationResult.ConnectivityError.TIMEOUT, true),
+            ValidationResult.Timeout("error", "url"),
+            ValidationResult.DomainMismatchWarning("error", "domain1", "domain2")
+        )
+
+        results.forEach { result ->
+            // When: Use exhaustive when expression
+            val description = when (result) {
+                is ValidationResult.Valid -> "Valid"
+                is ValidationResult.InvalidFormat -> "InvalidFormat"
+                is ValidationResult.Unreachable -> "Unreachable"
+                is ValidationResult.Timeout -> "Timeout"
+                is ValidationResult.DomainMismatchWarning -> "DomainMismatch"
+            }
+
+            // Then: Should have description
+            assertNotNull("Description should not be null", description)
+        }
+    }
+
+    /**
+     * Test Case 10 (Additional): Unreachable with different error types
+     */
+    @Test
+    fun testUnreachable_differentErrorTypes() {
+        // Given: Different connectivity errors
+        val errorTypes = listOf(
+            ValidationResult.ConnectivityError.DNS_FAILURE,
+            ValidationResult.ConnectivityError.CONNECTION_REFUSED,
+            ValidationResult.ConnectivityError.TIMEOUT,
+            ValidationResult.ConnectivityError.SSL_ERROR,
+            ValidationResult.ConnectivityError.NETWORK_UNAVAILABLE,
+            ValidationResult.ConnectivityError.SERVER_ERROR
+        )
+
+        errorTypes.forEach { errorType ->
+            // When: Create unreachable result
+            val result = ValidationResult.Unreachable(
+                message = "Test error",
+                errorType = errorType,
+                retryable = true
+            )
+
+            // Then: Should require confirmation
+            assertTrue(
+                "Unreachable with ${errorType.name} should require confirmation",
+                result.requiresUserConfirmation()
+            )
+        }
+    }
+}

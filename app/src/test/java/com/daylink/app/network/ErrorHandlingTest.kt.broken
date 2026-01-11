@@ -1,0 +1,532 @@
+package com.daylink.app.network
+
+import com.daylink.app.network.models.*
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.junit.MockitoJUnitRunner
+import retrofit2.HttpException
+import retrofit2.Response
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+/**
+ * Unit tests for error handling utility functions
+ *
+ * Tests cover:
+ * - HTTP exception mapping to ApiError types
+ * - Network error handling (IOException, timeouts, DNS failures)
+ * - User message generation
+ * - Retryability logic
+ * - All HTTP status codes (400, 401, 403, 404, 410, 423, 429, 500-599)
+ *
+ * Target: >85% coverage for error handling code
+ */
+@RunWith(MockitoJUnitRunner::class)
+class ErrorHandlingTest {
+
+    // ============================================
+    // HTTP Exception Mapping Tests
+    // ============================================
+
+    @Test
+    fun `toApiError maps 400 Bad Request to ValidationError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Invalid email format\"}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(400, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.ValidationError>(apiError)
+        assertTrue(apiError.message.contains("Invalid request") || apiError.message.contains("check your input"))
+    }
+
+    @Test
+    fun `toApiError maps 401 Unauthorized to UnauthorizedError with token clear`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Invalid credentials\"}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(401, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.UnauthorizedError>(apiError)
+        assertTrue((apiError as ApiError.UnauthorizedError).shouldClearTokens)
+        assertTrue(apiError.message.contains("Invalid") || apiError.message.contains("credentials"))
+    }
+
+    @Test
+    fun `toApiError maps 403 Forbidden to UnauthorizedError without token clear`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Access denied\"}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(403, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.UnauthorizedError>(apiError)
+        assertFalse((apiError as ApiError.UnauthorizedError).shouldClearTokens)
+        assertEquals("Access denied", apiError.message)
+    }
+
+    @Test
+    fun `toApiError maps 404 Not Found to ValidationError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"User not found\"}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(404, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.ValidationError>(apiError)
+        assertEquals("User not found", apiError.message)
+    }
+
+    @Test
+    fun `toApiError maps 410 Gone to OtpExpiredError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"OTP code has expired\",\"expired\":true}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(410, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.OtpExpiredError>(apiError)
+        assertTrue(apiError.message.contains("expired"))
+    }
+
+    @Test
+    fun `toApiError maps 423 Locked to AccountLockedError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Account locked\",\"locked_until\":1728002400000}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(423, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.AccountLockedError>(apiError)
+        assertTrue(apiError.message.contains("locked") || apiError.message.contains("Account"))
+    }
+
+    @Test
+    fun `toApiError maps 429 Too Many Requests to RateLimitError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Too many requests\",\"cooldown_seconds\":45}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(429, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.RateLimitError>(apiError)
+        assertTrue(apiError.message.contains("Too many") || apiError.message.contains("wait"))
+        assertEquals(60, (apiError as ApiError.RateLimitError).cooldownSeconds) // Default since we don't parse body yet
+    }
+
+    @Test
+    fun `toApiError maps 500 Internal Server Error to ServerError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Internal server error\"}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(500, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.ServerError>(apiError)
+        assertTrue(apiError.message.contains("Server error") || apiError.message.contains("try again"))
+    }
+
+    @Test
+    fun `toApiError maps 503 Service Unavailable to ServerError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Service temporarily unavailable\"}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(503, errorResponse))
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.ServerError>(apiError)
+        assertTrue(apiError.message.contains("Server error") || apiError.message.contains("try again"))
+    }
+
+    @Test
+    fun `toApiError maps unknown status code to UnknownError`() {
+        // Arrange
+        val errorResponse = "{\"detail\":\"Unknown error\"}".toResponseBody("application/json".toMediaTypeOrNull())
+        val httpException = HttpException(Response.error<Any>(418, errorResponse)) // I'm a teapot
+
+        // Act
+        val apiError = httpException.toApiError()
+
+        // Assert
+        assertIs<ApiError.UnknownError>(apiError)
+        assertTrue(apiError.message.contains("unexpected") || apiError.message.contains("error"))
+    }
+
+    // ============================================
+    // Network Error Tests
+    // ============================================
+
+    @Test
+    fun `toApiError maps IOException to NetworkError`() {
+        // Arrange
+        val ioException = IOException("Network is unreachable")
+
+        // Act
+        val apiError = ioException.toApiError()
+
+        // Assert
+        assertIs<ApiError.NetworkError>(apiError)
+        assertTrue(apiError.message.contains("internet") || apiError.message.contains("network"))
+    }
+
+    @Test
+    fun `toApiError maps SocketTimeoutException to NetworkError`() {
+        // Arrange
+        val timeoutException = SocketTimeoutException("Connection timed out")
+
+        // Act
+        val apiError = timeoutException.toApiError()
+
+        // Assert
+        assertIs<ApiError.NetworkError>(apiError)
+        assertTrue(apiError.message.contains("internet") || apiError.message.contains("network"))
+    }
+
+    @Test
+    fun `toApiError maps UnknownHostException to NetworkError`() {
+        // Arrange
+        val unknownHostException = UnknownHostException("Unable to resolve host")
+
+        // Act
+        val apiError = unknownHostException.toApiError()
+
+        // Assert
+        assertIs<ApiError.NetworkError>(apiError)
+        assertTrue(apiError.message.contains("internet") || apiError.message.contains("network"))
+    }
+
+    @Test
+    fun `toApiError maps generic Exception to UnknownError`() {
+        // Arrange
+        val genericException = RuntimeException("Something went wrong")
+
+        // Act
+        val apiError = genericException.toApiError()
+
+        // Assert
+        assertIs<ApiError.UnknownError>(apiError)
+        assertEquals("Something went wrong", apiError.message)
+    }
+
+    @Test
+    fun `toApiError handles null exception message`() {
+        // Arrange
+        val nullMessageException = RuntimeException(null as String?)
+
+        // Act
+        val apiError = nullMessageException.toApiError()
+
+        // Assert
+        assertIs<ApiError.UnknownError>(apiError)
+        assertEquals("An unexpected error occurred", apiError.message)
+    }
+
+    // ============================================
+    // User Message Generation Tests
+    // ============================================
+
+    @Test
+    fun `getUserMessage returns correct message for NetworkError`() {
+        // Arrange
+        val error = ApiError.NetworkError("No internet connection. Please check your network and try again.")
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertTrue(userMessage.contains("internet") || userMessage.contains("network"))
+    }
+
+    @Test
+    fun `getUserMessage returns correct message for UnauthorizedError`() {
+        // Arrange
+        val error = ApiError.UnauthorizedError("Invalid email or password")
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertEquals("Invalid email or password", userMessage)
+    }
+
+    @Test
+    fun `getUserMessage returns correct message for ValidationError`() {
+        // Arrange
+        val error = ApiError.ValidationError(
+            message = "Invalid email format",
+            fieldErrors = mapOf("email" to listOf("Must be a valid email"))
+        )
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertEquals("Invalid email format", userMessage)
+    }
+
+    @Test
+    fun `getUserMessage appends cooldown seconds for RateLimitError`() {
+        // Arrange
+        val error = ApiError.RateLimitError(
+            message = "Too many requests.",
+            cooldownSeconds = 45
+        )
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertTrue(userMessage.contains("45"))
+        assertTrue(userMessage.contains("seconds"))
+    }
+
+    @Test
+    fun `getUserMessage calculates remaining minutes for AccountLockedError`() {
+        // Arrange
+        val futureTime = System.currentTimeMillis() + (15 * 60 * 1000) // 15 minutes from now
+        val error = ApiError.AccountLockedError(
+            message = "Account temporarily locked.",
+            lockedUntil = futureTime
+        )
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertTrue(userMessage.contains("Account temporarily locked."))
+        assertTrue(userMessage.contains("minutes"))
+    }
+
+    @Test
+    fun `getUserMessage handles AccountLockedError without lockout time`() {
+        // Arrange
+        val error = ApiError.AccountLockedError(
+            message = "Account temporarily locked.",
+            lockedUntil = null
+        )
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertEquals("Account temporarily locked.", userMessage)
+    }
+
+    @Test
+    fun `getUserMessage returns correct message for OtpExpiredError`() {
+        // Arrange
+        val error = ApiError.OtpExpiredError()
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertTrue(userMessage.contains("expired"))
+    }
+
+    @Test
+    fun `getUserMessage returns correct message for ServerError`() {
+        // Arrange
+        val error = ApiError.ServerError()
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertTrue(userMessage.contains("Server error") || userMessage.contains("try again"))
+    }
+
+    @Test
+    fun `getUserMessage returns correct message for UnknownError`() {
+        // Arrange
+        val error = ApiError.UnknownError("Something unexpected happened")
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertEquals("Something unexpected happened", userMessage)
+    }
+
+    // ============================================
+    // Retryability Tests
+    // ============================================
+
+    @Test
+    fun `isRetryable returns true for NetworkError`() {
+        // Arrange
+        val error = ApiError.NetworkError()
+
+        // Act & Assert
+        assertTrue(error.isRetryable())
+    }
+
+    @Test
+    fun `isRetryable returns false for UnauthorizedError`() {
+        // Arrange
+        val error = ApiError.UnauthorizedError()
+
+        // Act & Assert
+        assertFalse(error.isRetryable())
+    }
+
+    @Test
+    fun `isRetryable returns false for ValidationError`() {
+        // Arrange
+        val error = ApiError.ValidationError("Invalid input")
+
+        // Act & Assert
+        assertFalse(error.isRetryable())
+    }
+
+    @Test
+    fun `isRetryable returns true for RateLimitError`() {
+        // Arrange
+        val error = ApiError.RateLimitError("Too many requests", cooldownSeconds = 60)
+
+        // Act & Assert
+        assertTrue(error.isRetryable())
+    }
+
+    @Test
+    fun `isRetryable returns true for AccountLockedError`() {
+        // Arrange
+        val error = ApiError.AccountLockedError("Account locked")
+
+        // Act & Assert
+        assertTrue(error.isRetryable())
+    }
+
+    @Test
+    fun `isRetryable returns true for OtpExpiredError`() {
+        // Arrange
+        val error = ApiError.OtpExpiredError()
+
+        // Act & Assert
+        assertTrue(error.isRetryable())
+    }
+
+    @Test
+    fun `isRetryable returns true for ServerError`() {
+        // Arrange
+        val error = ApiError.ServerError()
+
+        // Act & Assert
+        assertTrue(error.isRetryable())
+    }
+
+    @Test
+    fun `isRetryable returns false for UnknownError`() {
+        // Arrange
+        val error = ApiError.UnknownError()
+
+        // Act & Assert
+        assertFalse(error.isRetryable())
+    }
+
+    // ============================================
+    // ErrorResponse Data Class Tests
+    // ============================================
+
+    @Test
+    fun `ErrorResponse constructs with all fields`() {
+        // Arrange & Act
+        val errorResponse = ErrorResponse(
+            detail = "Invalid request",
+            errorCode = "INVALID_INPUT",
+            fieldErrors = mapOf("email" to listOf("Invalid format")),
+            lockedUntil = 1728002400000,
+            cooldownSeconds = 60,
+            remainingAttempts = 2,
+            expired = true,
+            maxAttemptsExceeded = false
+        )
+
+        // Assert
+        assertEquals("Invalid request", errorResponse.detail)
+        assertEquals("INVALID_INPUT", errorResponse.errorCode)
+        assertEquals(1, errorResponse.fieldErrors?.size)
+        assertEquals(1728002400000, errorResponse.lockedUntil)
+        assertEquals(60, errorResponse.cooldownSeconds)
+        assertEquals(2, errorResponse.remainingAttempts)
+        assertTrue(errorResponse.expired == true)
+        assertFalse(errorResponse.maxAttemptsExceeded == true)
+    }
+
+    @Test
+    fun `ErrorResponse constructs with minimal fields`() {
+        // Arrange & Act
+        val errorResponse = ErrorResponse(
+            detail = "Simple error"
+        )
+
+        // Assert
+        assertEquals("Simple error", errorResponse.detail)
+        assertEquals(null, errorResponse.errorCode)
+        assertEquals(null, errorResponse.fieldErrors)
+        assertEquals(null, errorResponse.lockedUntil)
+        assertEquals(null, errorResponse.cooldownSeconds)
+        assertEquals(null, errorResponse.remainingAttempts)
+        assertEquals(null, errorResponse.expired)
+        assertEquals(null, errorResponse.maxAttemptsExceeded)
+    }
+
+    // ============================================
+    // Edge Case Tests
+    // ============================================
+
+    @Test
+    fun `getUserMessage handles zero cooldown seconds`() {
+        // Arrange
+        val error = ApiError.RateLimitError("Too many requests.", cooldownSeconds = 0)
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertTrue(userMessage.contains("0 seconds"))
+    }
+
+    @Test
+    fun `getUserMessage handles past lockout time for AccountLockedError`() {
+        // Arrange
+        val pastTime = System.currentTimeMillis() - (10 * 60 * 1000) // 10 minutes ago
+        val error = ApiError.AccountLockedError(
+            message = "Account was locked.",
+            lockedUntil = pastTime
+        )
+
+        // Act
+        val userMessage = error.getUserMessage()
+
+        // Assert
+        assertTrue(userMessage.contains("Account was locked."))
+        // Negative minutes should be handled gracefully
+    }
+}

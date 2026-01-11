@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- app/src/main/res/values/dimens.xml -->
+<resources>
+    <!-- Phase 9: T138 - Extracted dimensions for consistent design -->
+
+    <!-- Spacing -->
+    <dimen name="spacing_tiny">4dp</dimen>
+    <dimen name="spacing_small">8dp</dimen>
+    <dimen name="spacing_medium">12dp</dimen>
+    <dimen name="spacing_normal">16dp</dimen>
+    <dimen name="spacing_large">24dp</dimen>
+    <dimen name="spacing_xlarge">32dp</dimen>
+    <dimen name="spacing_xxlarge">48dp</dimen>
+
+    <!-- Content Padding -->
+    <dimen name="content_padding_horizontal">16dp</dimen>
+    <dimen name="content_padding_vertical">16dp</dimen>
+    <dimen name="fab_bottom_padding">80dp</dimen>
+
+    <!-- Touch Targets (WCAG 2.1 AA - T134) -->
+    <dimen name="min_touch_target">48dp</dimen>
+
+    <!-- Cover Image -->
+    <dimen name="page_cover_image_height">240dp</dimen>
+
+    <!-- Icon Sizes -->
+    <dimen name="icon_small">24dp</dimen>
+    <dimen name="icon_medium">32dp</dimen>
+    <dimen name="icon_large">48dp</dimen>
+    <dimen name="icon_xlarge">78dp</dimen>
+
+    <!-- Avatar Sizes -->
+    <dimen name="avatar_small">24dp</dimen>
+    <dimen name="avatar_medium">32dp</dimen>
+    <dimen name="avatar_large">48dp</dimen>
+
+    <!-- Tree Node Indentation -->
+    <dimen name="tree_indent_per_level">16dp</dimen>
+
+    <!-- Database View Column Width -->
+    <dimen name="board_column_width">120dp</dimen>
+
+    <!-- Status Indicator -->
+    <dimen name="status_indicator_size">8dp</dimen>
+
+    <!-- Tag Chip -->
+    <dimen name="tag_chip_height">24dp</dimen>
+    <dimen name="tag_chip_border_radius">12dp</dimen>
+    <dimen name="tag_chip_padding">8dp</dimen>
+
+    <!-- Table Row Height -->
+    <dimen name="table_header_height">40dp</dimen>
+    <dimen name="table_row_height">40dp</dimen>
+
+    <!-- Tablet Multi-column (T133) -->
+    <dimen name="tablet_min_width">600dp</dimen>
+    <dimen name="large_tablet_min_width">840dp</dimen>
+
+    <!-- Loading Skeleton -->
+    <dimen name="skeleton_height">16dp</dimen>
+    <dimen name="skeleton_corner_radius">4dp</dimen>
+
+    <!-- Performance (T128) -->
+    <dimen name="scroll_to_top_threshold">20</dimen>
+
+    <!-- Coil Image Cache (T130) -->
+    <dimen name="image_cache_disk_size_mb">50</dimen>
+</resources>

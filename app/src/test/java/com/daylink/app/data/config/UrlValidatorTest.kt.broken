@@ -1,0 +1,539 @@
+package com.daylink.app.data.config
+
+import com.daylink.app.BuildConfig
+import com.daylink.app.data.config.UrlValidator
+import com.daylink.app.data.config.ValidationResult
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Test class for UrlValidator
+ *
+ * Tests URL format validation with regex, security checks, and domain mismatch detection.
+ * These tests MUST FAIL until UrlValidator is implemented (TDD approach).
+ *
+ * CRITICAL: 100% code coverage required (security-critical component)
+ *
+ * Test Cases:
+ * 1. testValidate_validHttpUrl_passes()
+ * 2. testValidate_validHttpsUrl_passes()
+ * 3. testValidate_invalidFormat_fails()
+ * 4. testValidate_localhostInProduction_fails()
+ * 5. testValidate_javascriptScheme_fails()
+ * 6. testValidate_privateIpInProduction_fails()
+ * 7. testValidate_portOutOfRange_fails()
+ * 8. testValidate_mismatchedDomains_returnsWarning()
+ * 9. testValidate_subdomainVariation_allowed()
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class UrlValidatorTest {
+
+    private lateinit var urlValidator: UrlValidator
+
+    @Before
+    fun setUp() {
+        // Initialize URL validator (this will FAIL until UrlValidator is implemented)
+        urlValidator = UrlValidator()
+    }
+
+    /**
+     * Test Case 1: Valid HTTP URL passes validation
+     */
+    @Test
+    fun testValidate_validHttpUrl_passes() {
+        // Given: Valid HTTP URL
+        val validUrls = listOf(
+            "http://185.120.71.223:8000",
+            "http://example.com",
+            "http://example.com:3000",
+            "http://api.example.com:8080/health"
+        )
+
+        validUrls.forEach { url ->
+            // When: Validate URL
+            val result = urlValidator.validate(url)
+
+            // Then: Should pass
+            assertTrue(
+                "URL '$url' should be valid",
+                result is ValidationResult.Valid
+            )
+        }
+    }
+
+    /**
+     * Test Case 2: Valid HTTPS URL passes validation
+     */
+    @Test
+    fun testValidate_validHttpsUrl_passes() {
+        // Given: Valid HTTPS URLs
+        val validUrls = listOf(
+            "https://185.120.71.223:8000",
+            "https://secure.example.com",
+            "https://api.example.com:443",
+            "https://example.com/api/v1"
+        )
+
+        validUrls.forEach { url ->
+            // When: Validate URL
+            val result = urlValidator.validate(url)
+
+            // Then: Should pass
+            assertTrue(
+                "URL '$url' should be valid",
+                result is ValidationResult.Valid
+            )
+        }
+    }
+
+    /**
+     * Test Case 3: Invalid format fails validation
+     */
+    @Test
+    fun testValidate_invalidFormat_fails() {
+        // Given: Invalid URL formats
+        val invalidUrls = listOf(
+            "not-a-url",
+            "ftp://example.com",
+            "http://",
+            "185.120.71.223:8000", // Missing protocol
+            "http:/example.com", // Single slash
+            "://example.com", // Missing scheme
+            ""
+        )
+
+        invalidUrls.forEach { url ->
+            // When: Validate URL
+            val result = urlValidator.validate(url)
+
+            // Then: Should fail
+            assertTrue(
+                "URL '$url' should be invalid",
+                result is ValidationResult.InvalidFormat
+            )
+            if (result is ValidationResult.InvalidFormat) {
+                assertFalse(
+                    "Error message should not be empty",
+                    result.message.isBlank()
+                )
+            }
+        }
+    }
+
+    /**
+     * Test Case 4: Localhost blocked in production builds
+     *
+     * Note: This test assumes BuildConfig.DEBUG can be mocked or tested separately
+     * for production vs debug builds.
+     */
+    @Test
+    fun testValidate_localhostInProduction_fails() {
+        // Given: Localhost URLs (should be blocked in production)
+        val localhostUrls = listOf(
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "https://localhost",
+            "http://127.0.0.1"
+        )
+
+        // When: Validate in production mode (BuildConfig.DEBUG = false)
+        // Note: This requires testing with production build variant
+        // For now, we test the validation logic exists
+
+        localhostUrls.forEach { url ->
+            val result = urlValidator.validate(url, isProductionBuild = true)
+
+            // Then: Should fail in production
+            assertTrue(
+                "Localhost URL '$url' should be blocked in production",
+                result is ValidationResult.InvalidFormat
+            )
+            if (result is ValidationResult.InvalidFormat) {
+                assertTrue(
+                    "Error message should mention localhost",
+                    result.message.contains("localhost", ignoreCase = true) ||
+                            result.message.contains("127.0.0.1")
+                )
+            }
+        }
+    }
+
+    /**
+     * Test Case 5: JavaScript scheme blocked (XSS prevention)
+     */
+    @Test
+    fun testValidate_javascriptScheme_fails() {
+        // Given: Malicious JavaScript URLs
+        val maliciousUrls = listOf(
+            "javascript:alert(1)",
+            "javascript:void(0)",
+            "JAVASCRIPT:alert('XSS')"
+        )
+
+        maliciousUrls.forEach { url ->
+            // When: Validate URL
+            val result = urlValidator.validate(url)
+
+            // Then: Should fail
+            assertTrue(
+                "JavaScript URL '$url' should be blocked",
+                result is ValidationResult.InvalidFormat
+            )
+        }
+    }
+
+    /**
+     * Test Case 6: Private IP ranges blocked in production
+     */
+    @Test
+    fun testValidate_privateIpInProduction_fails() {
+        // Given: Private IP addresses
+        val privateIps = listOf(
+            "http://10.0.0.1:8000", // Class A private
+            "http://172.16.0.1:8000", // Class B private
+            "http://192.168.1.1:8000", // Class C private
+            "http://172.31.255.255:8000" // Class B private (upper range)
+        )
+
+        privateIps.forEach { url ->
+            // When: Validate in production mode
+            val result = urlValidator.validate(url, isProductionBuild = true)
+
+            // Then: Should fail
+            assertTrue(
+                "Private IP '$url' should be blocked in production",
+                result is ValidationResult.InvalidFormat
+            )
+            if (result is ValidationResult.InvalidFormat) {
+                assertTrue(
+                    "Error message should mention private IP",
+                    result.message.contains("private", ignoreCase = true)
+                )
+            }
+        }
+    }
+
+    /**
+     * Test Case 7: Port out of range fails
+     */
+    @Test
+    fun testValidate_portOutOfRange_fails() {
+        // Given: URLs with invalid ports
+        val invalidPortUrls = listOf(
+            "http://example.com:0", // Port 0 invalid
+            "http://example.com:65536", // Port > 65535
+            "http://example.com:99999"
+        )
+
+        invalidPortUrls.forEach { url ->
+            // When: Validate URL
+            val result = urlValidator.validate(url)
+
+            // Then: Should fail
+            assertTrue(
+                "URL with invalid port '$url' should fail",
+                result is ValidationResult.InvalidFormat
+            )
+        }
+    }
+
+    /**
+     * Test Case 8: Mismatched domains return warning
+     *
+     * Expected: When backend and frontend have completely different domains,
+     * return DomainMismatchWarning (e.g., "google.com" vs "185.120.71.223").
+     */
+    @Test
+    fun testValidate_mismatchedDomains_returnsWarning() {
+        // Given: Backend and frontend with different root domains
+        val backendUrl = "http://google.com:8000"
+        val frontendUrl = "http://185.120.71.223:3000"
+
+        // When: Validate domain match
+        val result = urlValidator.validateDomainMatch(backendUrl, frontendUrl)
+
+        // Then: Should return warning
+        assertTrue(
+            "Completely different domains should trigger warning",
+            result is ValidationResult.DomainMismatchWarning
+        )
+        if (result is ValidationResult.DomainMismatchWarning) {
+            assertEquals("Backend domain should be google.com", "google.com", result.backendDomain)
+            assertEquals("Frontend domain should be 185.120.71.223", "185.120.71.223", result.frontendDomain)
+            assertFalse("Warning message should not be empty", result.message.isBlank())
+        }
+    }
+
+    /**
+     * Test Case 9: Subdomain variation allowed (same root domain)
+     *
+     * Expected: When backend and frontend have same root domain but different
+     * subdomains, validation should pass (e.g., "api.example.com" vs "frontend.example.com").
+     */
+    @Test
+    fun testValidate_subdomainVariation_allowed() {
+        // Given: Same root domain, different subdomains
+        val backendUrl = "http://api.example.com:8000"
+        val frontendUrl = "http://frontend.example.com:3000"
+
+        // When: Validate domain match
+        val result = urlValidator.validateDomainMatch(backendUrl, frontendUrl)
+
+        // Then: Should pass (same root domain)
+        assertTrue(
+            "Same root domain with different subdomains should be allowed",
+            result is ValidationResult.Valid ||
+                    (result is ValidationResult.DomainMismatchWarning && result.message.contains("subdomain"))
+        )
+    }
+
+    /**
+     * Test Case 10 (Additional): File scheme blocked
+     */
+    @Test
+    fun testValidate_fileScheme_fails() {
+        // Given: File URLs
+        val fileUrls = listOf(
+            "file:///etc/passwd",
+            "file://C:/Windows/System32"
+        )
+
+        fileUrls.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url)
+
+            // Then: Should fail
+            assertTrue(
+                "File URL '$url' should be blocked",
+                result is ValidationResult.InvalidFormat
+            )
+        }
+    }
+
+    /**
+     * Test Case 11 (Additional): Data URI blocked
+     */
+    @Test
+    fun testValidate_dataUri_fails() {
+        // Given: Data URIs
+        val dataUris = listOf(
+            "data:text/html,<script>alert('XSS')</script>"
+        )
+
+        dataUris.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url)
+
+            // Then: Should fail
+            assertTrue(
+                "Data URI '$url' should be blocked",
+                result is ValidationResult.InvalidFormat
+            )
+        }
+    }
+
+    /**
+     * Test Case 12 (Additional): Valid port ranges
+     */
+    @Test
+    fun testValidate_validPortRanges_pass() {
+        // Given: URLs with valid ports
+        val validPortUrls = listOf(
+            "http://example.com:80",
+            "http://example.com:443",
+            "http://example.com:8080",
+            "http://example.com:3000",
+            "http://example.com:65535" // Max valid port
+        )
+
+        validPortUrls.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url)
+
+            // Then: Should pass
+            assertTrue(
+                "URL with valid port '$url' should pass",
+                result is ValidationResult.Valid
+            )
+        }
+    }
+
+    /**
+     * Test Case 13 (Additional): IP address format validation
+     */
+    @Test
+    fun testValidate_ipAddressFormat() {
+        // Given: Valid IP addresses
+        val validIps = listOf(
+            "http://1.2.3.4:8000",
+            "http://255.255.255.255:8000"
+        )
+
+        validIps.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url, isProductionBuild = false)
+
+            // Then: Should pass in debug mode
+            assertTrue(
+                "Valid IP '$url' should pass",
+                result is ValidationResult.Valid
+            )
+        }
+
+        // Given: Invalid IP formats
+        val invalidIps = listOf(
+            "http://256.1.1.1:8000", // Octet > 255
+            "http://1.2.3:8000", // Missing octet
+            "http://1.2.3.4.5:8000" // Too many octets
+        )
+
+        invalidIps.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url)
+
+            // Then: Should fail
+            assertTrue(
+                "Invalid IP '$url' should fail",
+                result is ValidationResult.InvalidFormat
+            )
+        }
+    }
+
+    /**
+     * Test Case 14 (Additional): URL with path component
+     */
+    @Test
+    fun testValidate_urlWithPath_passes() {
+        // Given: URLs with paths
+        val urlsWithPaths = listOf(
+            "http://example.com/api/v1",
+            "http://example.com:8000/health",
+            "https://api.example.com/status?check=true"
+        )
+
+        urlsWithPaths.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url)
+
+            // Then: Should pass
+            assertTrue(
+                "URL with path '$url' should pass",
+                result is ValidationResult.Valid
+            )
+        }
+    }
+
+    /**
+     * Test Case 15 (Additional): Domain match - same domain
+     */
+    @Test
+    fun testValidateDomainMatch_sameDomain_passes() {
+        // Given: Same domain for both
+        val backendUrl = "http://example.com:8000"
+        val frontendUrl = "http://example.com:3000"
+
+        // When: Validate domain match
+        val result = urlValidator.validateDomainMatch(backendUrl, frontendUrl)
+
+        // Then: Should pass
+        assertTrue(
+            "Same domain should pass",
+            result is ValidationResult.Valid
+        )
+    }
+
+    /**
+     * Test Case 16 (Additional): Empty or null URL
+     */
+    @Test
+    fun testValidate_emptyUrl_fails() {
+        // Given: Empty URLs
+        val emptyUrls = listOf("", "   ")
+
+        emptyUrls.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url)
+
+            // Then: Should fail
+            assertTrue(
+                "Empty URL should fail",
+                result is ValidationResult.InvalidFormat
+            )
+        }
+    }
+
+    /**
+     * Test Case 17 (Additional): Localhost allowed in debug builds
+     */
+    @Test
+    fun testValidate_localhostInDebug_passes() {
+        // Given: Localhost URLs
+        val localhostUrls = listOf(
+            "http://localhost:8000",
+            "http://127.0.0.1:8000"
+        )
+
+        localhostUrls.forEach { url ->
+            // When: Validate in debug mode
+            val result = urlValidator.validate(url, isProductionBuild = false)
+
+            // Then: Should pass in debug mode
+            assertTrue(
+                "Localhost '$url' should be allowed in debug builds",
+                result is ValidationResult.Valid
+            )
+        }
+    }
+
+    /**
+     * Test Case 18 (Additional): Private IPs allowed in debug builds
+     */
+    @Test
+    fun testValidate_privateIpInDebug_passes() {
+        // Given: Private IP addresses
+        val privateIps = listOf(
+            "http://192.168.1.100:8000",
+            "http://10.0.0.5:8000"
+        )
+
+        privateIps.forEach { url ->
+            // When: Validate in debug mode
+            val result = urlValidator.validate(url, isProductionBuild = false)
+
+            // Then: Should pass in debug mode
+            assertTrue(
+                "Private IP '$url' should be allowed in debug builds",
+                result is ValidationResult.Valid
+            )
+        }
+    }
+
+    /**
+     * Test Case 19 (Additional): Case insensitive scheme validation
+     */
+    @Test
+    fun testValidate_caseInsensitiveScheme() {
+        // Given: URLs with different case schemes
+        val urls = listOf(
+            "HTTP://example.com",
+            "HtTpS://example.com",
+            "http://EXAMPLE.COM"
+        )
+
+        urls.forEach { url ->
+            // When: Validate
+            val result = urlValidator.validate(url)
+
+            // Then: Should pass (case insensitive)
+            assertTrue(
+                "URL '$url' should pass (case insensitive)",
+                result is ValidationResult.Valid
+            )
+        }
+    }
+}

@@ -1,0 +1,221 @@
+package com.daylink.app.ui.viewmodel
+
+import com.daylink.app.data.local.entities.SpaceEntity
+import com.daylink.app.data.local.entities.WorkspaceEntity
+import com.daylink.app.data.local.enums.SyncStatus
+import com.daylink.app.data.repository.WorkspaceRepositoryNavigation
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * NavigationViewModelTest - Unit tests for NavigationViewModel
+ *
+ * Tests:
+ * - Expand/collapse state management
+ * - Workspace loading
+ * - Favorites loading
+ * - State persistence
+ *
+ * Part of Feature 020: Phase 3 - User Story 1 (Navigate Workspace Hierarchy)
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class NavigationViewModelTest {
+
+    @Mock
+    private lateinit var workspaceRepository: WorkspaceRepositoryNavigation
+
+    private lateinit var viewModel: NavigationViewModel
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `expandNode should update expanded state to true`() = runTest {
+        // Arrange
+        val nodeId = "space-123"
+        viewModel = NavigationViewModel(workspaceRepository)
+
+        // Act
+        viewModel.expandNode(nodeId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        val state = viewModel.navigationState.value
+        assertTrue(state.expandedNodes.contains(nodeId))
+    }
+
+    @Test
+    fun `collapseNode should update expanded state to false`() = runTest {
+        // Arrange
+        val nodeId = "space-123"
+        viewModel = NavigationViewModel(workspaceRepository)
+        viewModel.expandNode(nodeId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act
+        viewModel.collapseNode(nodeId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        val state = viewModel.navigationState.value
+        assertTrue(!state.expandedNodes.contains(nodeId))
+    }
+
+    @Test
+    fun `loadWorkspaceHierarchy should fetch data from repository`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val mockWorkspace = WorkspaceEntity(
+            id = workspaceId,
+            name = "Test Workspace",
+            icon = "📁",
+            storageQuotaGb = 100.0,
+            ownerId = "user-123",
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        )
+        val mockSpaces = listOf(
+            SpaceEntity(
+                id = "space-1",
+                workspaceId = workspaceId,
+                name = "Projects",
+                icon = "🗂️",
+                sortOrder = 0,
+                isExpanded = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = SyncStatus.SYNCED
+            )
+        )
+        `when`(workspaceRepository.getWorkspaceHierarchy(workspaceId))
+            .thenReturn(flowOf(Pair(mockWorkspace, mockSpaces)))
+
+        // Act
+        viewModel = NavigationViewModel(workspaceRepository)
+        viewModel.loadWorkspaceHierarchy(workspaceId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        verify(workspaceRepository).getWorkspaceHierarchy(workspaceId)
+        val state = viewModel.navigationState.value
+        assertEquals(mockWorkspace, state.currentWorkspace)
+        assertEquals(mockSpaces.size, state.spaces.size)
+    }
+
+    @Test
+    fun `selectWorkspace should update current workspace`() = runTest {
+        // Arrange
+        val workspaceId = "ws-456"
+        val mockWorkspace = WorkspaceEntity(
+            id = workspaceId,
+            name = "New Workspace",
+            icon = "🏢",
+            storageQuotaGb = 100.0,
+            ownerId = "user-123",
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        )
+        `when`(workspaceRepository.getWorkspaceHierarchy(workspaceId))
+            .thenReturn(flowOf(Pair(mockWorkspace, emptyList())))
+
+        viewModel = NavigationViewModel(workspaceRepository)
+
+        // Act
+        viewModel.selectWorkspace(workspaceId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        verify(workspaceRepository).getWorkspaceHierarchy(workspaceId)
+    }
+
+    @Test
+    fun `expandNode should persist state to repository`() = runTest {
+        // Arrange
+        val nodeId = "space-123"
+        viewModel = NavigationViewModel(workspaceRepository)
+
+        // Act
+        viewModel.expandNode(nodeId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        verify(workspaceRepository).toggleNodeExpansion(nodeId, true)
+    }
+
+    @Test
+    fun `collapseNode should persist state to repository`() = runTest {
+        // Arrange
+        val nodeId = "space-123"
+        viewModel = NavigationViewModel(workspaceRepository)
+        viewModel.expandNode(nodeId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act
+        viewModel.collapseNode(nodeId)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        verify(workspaceRepository).toggleNodeExpansion(nodeId, false)
+    }
+
+    @Test
+    fun `multiple expandNode calls should accumulate expanded nodes`() = runTest {
+        // Arrange
+        viewModel = NavigationViewModel(workspaceRepository)
+
+        // Act
+        viewModel.expandNode("space-1")
+        viewModel.expandNode("space-2")
+        viewModel.expandNode("space-3")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        val state = viewModel.navigationState.value
+        assertTrue(state.expandedNodes.contains("space-1"))
+        assertTrue(state.expandedNodes.contains("space-2"))
+        assertTrue(state.expandedNodes.contains("space-3"))
+        assertEquals(3, state.expandedNodes.size)
+    }
+
+    @Test
+    fun `expandNode on already expanded node should remain expanded`() = runTest {
+        // Arrange
+        viewModel = NavigationViewModel(workspaceRepository)
+        viewModel.expandNode("space-1")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act
+        viewModel.expandNode("space-1")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        val state = viewModel.navigationState.value
+        assertTrue(state.expandedNodes.contains("space-1"))
+        assertEquals(1, state.expandedNodes.size)
+    }
+
+    // TODO: Implement when SharedPreferences integration is added in T045
+    // @Test
+    // fun `restoreExpandedState should load from SharedPreferences`() = runTest {
+    //     // TODO: Test state persistence
+    // }
+}

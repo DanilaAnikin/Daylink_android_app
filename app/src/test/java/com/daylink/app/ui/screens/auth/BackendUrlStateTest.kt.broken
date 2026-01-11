@@ -1,0 +1,219 @@
+package com.daylink.app.ui.screens.auth
+
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Unit tests for BackendUrlState sealed class.
+ * Tests state instantiation, equality, and exhaustive when expressions.
+ *
+ * Task: T006 [P] [US1]
+ * Feature: 016-backend-api-url
+ */
+class BackendUrlStateTest {
+
+    @Test
+    fun `Idle state instantiates correctly`() {
+        val state = BackendUrlState.Idle
+
+        assertNotNull("Idle state should not be null", state)
+        assertTrue("State should be Idle instance", state is BackendUrlState.Idle)
+    }
+
+    @Test
+    fun `Validating state instantiates correctly with url`() {
+        val testUrl = "http://192.168.1.100:8000"
+        val state = BackendUrlState.Validating(testUrl)
+
+        assertNotNull("Validating state should not be null", state)
+        assertTrue("State should be Validating instance", state is BackendUrlState.Validating)
+        assertEquals("URL should match input", testUrl, state.url)
+    }
+
+    @Test
+    fun `Valid state instantiates correctly with url`() {
+        val testUrl = "http://192.168.1.100:8000"
+        val state = BackendUrlState.Valid(testUrl)
+
+        assertNotNull("Valid state should not be null", state)
+        assertTrue("State should be Valid instance", state is BackendUrlState.Valid)
+        assertEquals("URL should match input", testUrl, state.url)
+    }
+
+    @Test
+    fun `InvalidFormat state instantiates correctly with url and reason`() {
+        val testUrl = "htp://invalid"
+        val reason = "Invalid URL format. Use http:// or https://"
+        val state = BackendUrlState.InvalidFormat(testUrl, reason)
+
+        assertNotNull("InvalidFormat state should not be null", state)
+        assertTrue("State should be InvalidFormat instance", state is BackendUrlState.InvalidFormat)
+        assertEquals("URL should match input", testUrl, state.url)
+        assertEquals("Reason should match input", reason, state.reason)
+    }
+
+    @Test
+    fun `Testing state instantiates correctly with url`() {
+        val testUrl = "http://192.168.1.100:8000"
+        val state = BackendUrlState.Testing(testUrl)
+
+        assertNotNull("Testing state should not be null", state)
+        assertTrue("State should be Testing instance", state is BackendUrlState.Testing)
+        assertEquals("URL should match input", testUrl, state.url)
+    }
+
+    @Test
+    fun `Reachable state instantiates correctly with url and latency`() {
+        val testUrl = "http://192.168.1.100:8000"
+        val latency = 150L
+        val state = BackendUrlState.Reachable(testUrl, latency)
+
+        assertNotNull("Reachable state should not be null", state)
+        assertTrue("State should be Reachable instance", state is BackendUrlState.Reachable)
+        assertEquals("URL should match input", testUrl, state.url)
+        assertEquals("Latency should match input", latency, state.latencyMs)
+    }
+
+    @Test
+    fun `Unreachable state instantiates correctly with url, reason, and canProceed`() {
+        val testUrl = "http://192.168.1.100:8000"
+        val reason = "Connection timed out (5s)"
+        val state = BackendUrlState.Unreachable(testUrl, reason, canProceed = true)
+
+        assertNotNull("Unreachable state should not be null", state)
+        assertTrue("State should be Unreachable instance", state is BackendUrlState.Unreachable)
+        assertEquals("URL should match input", testUrl, state.url)
+        assertEquals("Reason should match input", reason, state.reason)
+        assertTrue("canProceed should be true", state.canProceed)
+    }
+
+    @Test
+    fun `Unreachable state defaults canProceed to true`() {
+        val state = BackendUrlState.Unreachable("http://test.com", "Error")
+
+        assertTrue("canProceed should default to true", state.canProceed)
+    }
+
+    @Test
+    fun `State equality works correctly for Validating`() {
+        val url = "http://192.168.1.100:8000"
+        val state1 = BackendUrlState.Validating(url)
+        val state2 = BackendUrlState.Validating(url)
+        val state3 = BackendUrlState.Validating("http://different.com")
+
+        assertEquals("Same URL should produce equal states", state1, state2)
+        assertNotEquals("Different URLs should produce different states", state1, state3)
+    }
+
+    @Test
+    fun `State equality works correctly for Valid`() {
+        val url = "http://192.168.1.100:8000"
+        val state1 = BackendUrlState.Valid(url)
+        val state2 = BackendUrlState.Valid(url)
+        val state3 = BackendUrlState.Valid("http://different.com")
+
+        assertEquals("Same URL should produce equal states", state1, state2)
+        assertNotEquals("Different URLs should produce different states", state1, state3)
+    }
+
+    @Test
+    fun `State equality works correctly for InvalidFormat`() {
+        val state1 = BackendUrlState.InvalidFormat("http://test.com", "Error message")
+        val state2 = BackendUrlState.InvalidFormat("http://test.com", "Error message")
+        val state3 = BackendUrlState.InvalidFormat("http://test.com", "Different error")
+
+        assertEquals("Same URL and reason should produce equal states", state1, state2)
+        assertNotEquals("Different reasons should produce different states", state1, state3)
+    }
+
+    @Test
+    fun `State equality works correctly for Reachable`() {
+        val state1 = BackendUrlState.Reachable("http://test.com", 100L)
+        val state2 = BackendUrlState.Reachable("http://test.com", 100L)
+        val state3 = BackendUrlState.Reachable("http://test.com", 200L)
+
+        assertEquals("Same URL and latency should produce equal states", state1, state2)
+        assertNotEquals("Different latencies should produce different states", state1, state3)
+    }
+
+    @Test
+    fun `State equality works correctly for Unreachable`() {
+        val state1 = BackendUrlState.Unreachable("http://test.com", "Error", true)
+        val state2 = BackendUrlState.Unreachable("http://test.com", "Error", true)
+        val state3 = BackendUrlState.Unreachable("http://test.com", "Error", false)
+
+        assertEquals("Same parameters should produce equal states", state1, state2)
+        assertNotEquals("Different canProceed should produce different states", state1, state3)
+    }
+
+    @Test
+    fun `toString works for all states`() {
+        val states = listOf(
+            BackendUrlState.Idle,
+            BackendUrlState.Validating("http://test.com"),
+            BackendUrlState.Valid("http://test.com"),
+            BackendUrlState.InvalidFormat("http://test.com", "Error"),
+            BackendUrlState.Testing("http://test.com"),
+            BackendUrlState.Reachable("http://test.com", 100L),
+            BackendUrlState.Unreachable("http://test.com", "Error", true)
+        )
+
+        states.forEach { state ->
+            val stringRep = state.toString()
+            assertNotNull("toString should not return null", stringRep)
+            assertTrue("toString should not be empty", stringRep.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `Sealed class allows exhaustive when expressions`() {
+        val states = listOf<BackendUrlState>(
+            BackendUrlState.Idle,
+            BackendUrlState.Validating("http://test.com"),
+            BackendUrlState.Valid("http://test.com"),
+            BackendUrlState.InvalidFormat("http://test.com", "Error"),
+            BackendUrlState.Testing("http://test.com"),
+            BackendUrlState.Reachable("http://test.com", 100L),
+            BackendUrlState.Unreachable("http://test.com", "Error")
+        )
+
+        // This test verifies that when expressions can be exhaustive
+        states.forEach { state ->
+            val result = when (state) {
+                is BackendUrlState.Idle -> "idle"
+                is BackendUrlState.Validating -> "validating"
+                is BackendUrlState.Valid -> "valid"
+                is BackendUrlState.InvalidFormat -> "invalid"
+                is BackendUrlState.Testing -> "testing"
+                is BackendUrlState.Reachable -> "reachable"
+                is BackendUrlState.Unreachable -> "unreachable"
+                // No else needed - sealed class ensures exhaustiveness
+            }
+
+            assertNotNull("When expression should handle all states", result)
+        }
+    }
+
+    @Test
+    fun `Different state types are not equal`() {
+        val url = "http://test.com"
+
+        assertNotEquals(
+            "Idle and Validating should not be equal",
+            BackendUrlState.Idle,
+            BackendUrlState.Validating(url)
+        )
+
+        assertNotEquals(
+            "Valid and InvalidFormat should not be equal",
+            BackendUrlState.Valid(url),
+            BackendUrlState.InvalidFormat(url, "Error")
+        )
+
+        assertNotEquals(
+            "Testing and Reachable should not be equal",
+            BackendUrlState.Testing(url),
+            BackendUrlState.Reachable(url, 100L)
+        )
+    }
+}

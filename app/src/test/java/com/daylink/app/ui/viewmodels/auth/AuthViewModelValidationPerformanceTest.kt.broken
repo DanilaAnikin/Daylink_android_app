@@ -1,0 +1,341 @@
+package com.daylink.app.ui.viewmodels.auth
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.daylink.app.ui.screens.auth.AuthViewModel
+import com.daylink.app.ui.screens.auth.BackendUrlState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Performance tests for AuthViewModel.validateBackendUrl() method.
+ * Validates NFR-001 requirement: URL validation must complete within 500ms.
+ *
+ * Task: T007a [P] [US1]
+ * Feature: 016-backend-api-url
+ * NFR Coverage: NFR-001 (validation <500ms)
+ *
+ * Performance Requirements:
+ * - Single validation: <500ms (NFR-001)
+ * - 10 consecutive validations: <5000ms total (500ms average)
+ * - No UI thread blocking during validation
+ * - Consistent performance across multiple validations
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class AuthViewModelValidationPerformanceTest {
+
+    private lateinit var context: Context
+    private lateinit var viewModel: AuthViewModel
+
+    companion object {
+        /** NFR-001: URL validation must complete within 500ms */
+        private const val MAX_VALIDATION_TIME_MS = 500L
+
+        /** Maximum average time for consecutive validations */
+        private const val MAX_AVERAGE_TIME_MS = 500L
+
+        /** Number of consecutive validations to test */
+        private const val CONSECUTIVE_VALIDATIONS = 10
+    }
+
+    @Before
+    fun setup() {
+        context = ApplicationProvider.getApplicationContext()
+        viewModel = AuthViewModel(context)
+    }
+
+    @Test
+    fun `single validation completes within 500ms NFR-001`() = runTest {
+        // Given
+        val validUrl = "http://192.168.1.100:8000"
+
+        // When - measure validation time
+        val startTime = System.currentTimeMillis()
+        viewModel.validateBackendUrl(validUrl)
+        val finalState = viewModel.backendUrlState.first()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertNotNull("State should not be null", finalState)
+        assertTrue(
+            "Validation must complete within ${MAX_VALIDATION_TIME_MS}ms (NFR-001), took ${elapsed}ms",
+            elapsed < MAX_VALIDATION_TIME_MS
+        )
+
+        println("Single validation took: ${elapsed}ms (max: ${MAX_VALIDATION_TIME_MS}ms)")
+    }
+
+    @Test
+    fun `validation of valid URL with IP address completes within 500ms`() = runTest {
+        // Given
+        val validUrl = "http://192.168.1.100:8000"
+
+        // When
+        val startTime = System.currentTimeMillis()
+        viewModel.validateBackendUrl(validUrl)
+        viewModel.backendUrlState.first()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue(
+            "Valid IP URL validation must complete within ${MAX_VALIDATION_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_VALIDATION_TIME_MS
+        )
+    }
+
+    @Test
+    fun `validation of valid URL with domain completes within 500ms`() = runTest {
+        // Given
+        val validUrl = "https://api.example.com:8443"
+
+        // When
+        val startTime = System.currentTimeMillis()
+        viewModel.validateBackendUrl(validUrl)
+        viewModel.backendUrlState.first()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue(
+            "Valid domain URL validation must complete within ${MAX_VALIDATION_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_VALIDATION_TIME_MS
+        )
+    }
+
+    @Test
+    fun `validation of invalid URL completes within 500ms`() = runTest {
+        // Given
+        val invalidUrl = "htp://invalid-url"
+
+        // When
+        val startTime = System.currentTimeMillis()
+        viewModel.validateBackendUrl(invalidUrl)
+        viewModel.backendUrlState.first()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue(
+            "Invalid URL validation must complete within ${MAX_VALIDATION_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_VALIDATION_TIME_MS
+        )
+    }
+
+    @Test
+    fun `validation of localhost URL completes within 500ms`() = runTest {
+        // Given
+        val localhostUrl = "http://localhost:8000"
+
+        // When
+        val startTime = System.currentTimeMillis()
+        viewModel.validateBackendUrl(localhostUrl)
+        viewModel.backendUrlState.first()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue(
+            "Localhost URL validation must complete within ${MAX_VALIDATION_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_VALIDATION_TIME_MS
+        )
+    }
+
+    @Test
+    fun `10 consecutive validations complete with average under 500ms`() = runTest {
+        // Given
+        val testUrls = listOf(
+            "http://192.168.1.100:8000",
+            "https://api.example.com",
+            "http://192.168.1.200:3000",
+            "htp://invalid",
+            "http://localhost:8000",
+            "https://staging.example.com:8443",
+            "http://10.0.0.1:8080",
+            "",
+            "http://192.168.1.100:8000/",
+            "https://production.example.com"
+        )
+
+        val timings = mutableListOf<Long>()
+
+        // When - measure each validation
+        testUrls.forEach { url ->
+            val startTime = System.currentTimeMillis()
+            viewModel.validateBackendUrl(url)
+            viewModel.backendUrlState.first()
+            val elapsed = System.currentTimeMillis() - startTime
+            timings.add(elapsed)
+        }
+
+        // Then
+        val totalTime = timings.sum()
+        val averageTime = totalTime / timings.size
+        val maxTime = timings.maxOrNull() ?: 0L
+        val minTime = timings.minOrNull() ?: 0L
+
+        println("Consecutive validations performance:")
+        println("  Total: ${totalTime}ms")
+        println("  Average: ${averageTime}ms (max allowed: ${MAX_AVERAGE_TIME_MS}ms)")
+        println("  Min: ${minTime}ms")
+        println("  Max: ${maxTime}ms")
+        println("  Individual timings: ${timings.joinToString(", ") { "${it}ms" }}")
+
+        assertTrue(
+            "Average validation time must be under ${MAX_AVERAGE_TIME_MS}ms, got ${averageTime}ms",
+            averageTime < MAX_AVERAGE_TIME_MS
+        )
+
+        assertTrue(
+            "Each validation must complete within ${MAX_VALIDATION_TIME_MS}ms, max was ${maxTime}ms",
+            maxTime < MAX_VALIDATION_TIME_MS
+        )
+    }
+
+    @Test
+    fun `consecutive validations maintain consistent performance`() = runTest {
+        // Given
+        val validUrl = "http://192.168.1.100:8000"
+        val timings = mutableListOf<Long>()
+
+        // When - perform same validation 10 times
+        repeat(CONSECUTIVE_VALIDATIONS) {
+            val startTime = System.currentTimeMillis()
+            viewModel.validateBackendUrl(validUrl)
+            viewModel.backendUrlState.first()
+            val elapsed = System.currentTimeMillis() - startTime
+            timings.add(elapsed)
+        }
+
+        // Then
+        val averageTime = timings.average()
+        val maxTime = timings.maxOrNull() ?: 0L
+        val minTime = timings.minOrNull() ?: 0L
+        val stdDev = calculateStandardDeviation(timings)
+
+        println("Consistency test ($CONSECUTIVE_VALIDATIONS validations):")
+        println("  Average: ${averageTime}ms")
+        println("  Min: ${minTime}ms")
+        println("  Max: ${maxTime}ms")
+        println("  Std Dev: ${String.format("%.2f", stdDev)}ms")
+
+        // All validations should complete within limit
+        assertTrue(
+            "All validations must complete within ${MAX_VALIDATION_TIME_MS}ms, max was ${maxTime}ms",
+            maxTime < MAX_VALIDATION_TIME_MS
+        )
+
+        // Performance should be relatively consistent (low standard deviation)
+        assertTrue(
+            "Performance should be consistent (std dev < 200ms), got ${String.format("%.2f", stdDev)}ms",
+            stdDev < 200.0
+        )
+    }
+
+    @Test
+    fun `validation does not block UI thread`() = runTest {
+        // Given
+        val validUrl = "http://192.168.1.100:8000"
+
+        // When - validate on main thread (simulated with runTest)
+        // In real implementation, validation should use Dispatchers.IO
+        val startTime = System.currentTimeMillis()
+        viewModel.validateBackendUrl(validUrl)
+        val stateCollectionStart = System.currentTimeMillis()
+        viewModel.backendUrlState.first()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        // Validation should not block - it should return quickly
+        assertTrue(
+            "Validation should not block UI thread, took ${elapsed}ms",
+            elapsed < MAX_VALIDATION_TIME_MS
+        )
+
+        println("UI thread blocking test: ${elapsed}ms (initiation took: ${stateCollectionStart - startTime}ms)")
+    }
+
+    @Test
+    fun `validation with URL normalization completes within 500ms`() = runTest {
+        // Given - URL requiring normalization (trailing slashes)
+        val urlWithSlash = "http://192.168.1.100:8000///"
+
+        // When
+        val startTime = System.currentTimeMillis()
+        viewModel.validateBackendUrl(urlWithSlash)
+        viewModel.backendUrlState.first()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue(
+            "Validation with normalization must complete within ${MAX_VALIDATION_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_VALIDATION_TIME_MS
+        )
+    }
+
+    @Test
+    fun `rapid validation changes complete efficiently`() = runTest {
+        // Given - simulate rapid typing (user entering URL character by character)
+        val rapidUrls = listOf(
+            "h",
+            "ht",
+            "htt",
+            "http",
+            "http:",
+            "http:/",
+            "http://",
+            "http://1",
+            "http://19",
+            "http://192",
+            "http://192.",
+            "http://192.1",
+            "http://192.16",
+            "http://192.168",
+            "http://192.168.",
+            "http://192.168.1",
+            "http://192.168.1.",
+            "http://192.168.1.1",
+            "http://192.168.1.10",
+            "http://192.168.1.100",
+            "http://192.168.1.100:",
+            "http://192.168.1.100:8",
+            "http://192.168.1.100:80",
+            "http://192.168.1.100:800",
+            "http://192.168.1.100:8000"
+        )
+
+        // When
+        val startTime = System.currentTimeMillis()
+        rapidUrls.forEach { url ->
+            viewModel.validateBackendUrl(url)
+        }
+        // Wait for final state
+        viewModel.backendUrlState.first()
+        val totalTime = System.currentTimeMillis() - startTime
+        val averageTime = totalTime / rapidUrls.size
+
+        // Then
+        println("Rapid typing test (${rapidUrls.size} validations):")
+        println("  Total: ${totalTime}ms")
+        println("  Average: ${averageTime}ms per validation")
+
+        assertTrue(
+            "Rapid validations should complete efficiently, average was ${averageTime}ms",
+            averageTime < MAX_VALIDATION_TIME_MS
+        )
+    }
+
+    /**
+     * Calculate standard deviation of timing measurements
+     */
+    private fun calculateStandardDeviation(values: List<Long>): Double {
+        val mean = values.average()
+        val variance = values.map { (it - mean) * (it - mean) }.average()
+        return kotlin.math.sqrt(variance)
+    }
+}

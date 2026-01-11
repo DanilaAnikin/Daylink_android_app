@@ -1,0 +1,325 @@
+package com.danila.voiceassistant.data.chat
+
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.danila.voiceassistant.data.AppDatabase
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+
+/**
+ * DAO Contract Test for ChatMessage entity (T008)
+ *
+ * Tests:
+ * - getConversationMessages()
+ * - getWorkspaceMessages()
+ * - insertMessage()
+ * - updateSyncStatus()
+ * - getUnsyncedMessages()
+ * - Pagination (limit 50)
+ * - Timestamp ordering
+ * - Sync status transitions
+ *
+ * Expected: ALL TESTS MUST FAIL (entity not implemented yet)
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], manifest = Config.NONE)
+class ChatMessageDaoTest {
+
+    @get:Rule
+    val instantTaskExecutorRule = InstantTaskExecutorRule()
+
+    private lateinit var database: AppDatabase
+    private lateinit var chatMessageDao: ChatMessageDao
+    private lateinit var userDao: UserDao
+
+    @Before
+    fun setup() {
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        )
+            .allowMainThreadQueries()
+            .build()
+
+        chatMessageDao = database.chatChatMessageDao()
+        userDao = database.chatUserDao()
+
+        // Insert test user
+        runBlocking {
+            userDao.insertUser(
+                User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true)
+            )
+        }
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `getConversationMessages returns Flow of messages`() {
+        runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        val messages = listOf(
+            ChatMessage("msg1", conversationId = "conv1", senderId = 1, body = "Hello", timestamp = now - 2000, isFromMe = true),
+            ChatMessage("msg2", conversationId = "conv1", senderId = 1, body = "World", timestamp = now - 1000, isFromMe = true),
+            ChatMessage("msg3", conversationId = "conv1", senderId = 1, body = "Test", timestamp = now, isFromMe = true)
+        )
+        chatMessageDao.insertMessages(messages)
+
+        // Act
+        val result = chatMessageDao.getConversationMessages("conv1").first()
+
+        // Assert
+        assertEquals(3, result.size)
+        }
+    }
+
+    @Test
+    fun `getConversationMessages sorts by timestamp ASC`() { runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        chatMessageDao.insertMessages(listOf(
+            ChatMessage("msg1", conversationId = "conv1", senderId = 1, body = "Third", timestamp = now, isFromMe = true),
+            ChatMessage("msg2", conversationId = "conv1", senderId = 1, body = "First", timestamp = now - 2000, isFromMe = true),
+            ChatMessage("msg3", conversationId = "conv1", senderId = 1, body = "Second", timestamp = now - 1000, isFromMe = true)
+        ))
+
+        // Act
+        val result = chatMessageDao.getConversationMessages("conv1").first()
+
+        // Assert - Chronological order (oldest first)
+        assertEquals("First", result[0].body)
+        assertEquals("Second", result[1].body)
+        assertEquals("Third", result[2].body)
+        }
+    }
+
+    @Test
+    fun `getConversationMessages supports pagination`() { runBlocking {
+        // Arrange - Insert 100 messages
+        val messages = (1..100).map { i ->
+            ChatMessage(
+                id = "msg$i",
+                conversationId = "conv1",
+                senderId = 1,
+                body = "Message $i",
+                timestamp = System.currentTimeMillis() + i,
+                isFromMe = true
+            )
+        }
+        chatMessageDao.insertMessages(messages)
+
+        // Act - Get first page (50 messages)
+        val page1 = chatMessageDao.getConversationMessages("conv1", limit = 50, offset = 0).first()
+        // Get second page
+        val page2 = chatMessageDao.getConversationMessages("conv1", limit = 50, offset = 50).first()
+
+        // Assert
+        assertEquals(50, page1.size)
+        assertEquals(50, page2.size)
+        assertEquals("msg1", page1[0].id)
+        assertEquals("msg51", page2[0].id)
+        }
+    }
+
+    @Test
+    fun `getWorkspaceMessages returns Flow of workspace messages`() { runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        chatMessageDao.insertMessages(listOf(
+            ChatMessage("msg1", workspaceId = "ws1", senderId = 1, body = "Workspace msg", timestamp = now, isFromMe = true),
+            ChatMessage("msg2", conversationId = "conv1", senderId = 1, body = "Direct msg", timestamp = now, isFromMe = true)
+        ))
+
+        // Act
+        val result = chatMessageDao.getWorkspaceMessages("ws1").first()
+
+        // Assert - Only workspace message
+        assertEquals(1, result.size)
+        assertEquals("Workspace msg", result[0].body)
+        }
+    }
+
+    @Test
+    fun `insertMessage creates new message`() { runBlocking {
+        // Arrange
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "Test message",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true
+        )
+
+        // Act
+        chatMessageDao.insertMessage(message)
+
+        // Assert
+        val result = chatMessageDao.getMessageById("msg1")
+        assertNotNull(result)
+        assertEquals("Test message", result.body)
+        }
+    }
+
+    @Test
+    fun `getMessageById returns null when not exists`() { runBlocking {
+        // Act
+        val result = chatMessageDao.getMessageById("nonexistent")
+
+        // Assert
+        assertNull(result)
+        }
+    }
+
+    @Test
+    fun `updateSyncStatus changes message status`() { runBlocking {
+        // Arrange
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "Test",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true,
+            syncStatus = ChatMessage.SyncStatus.PENDING
+        )
+        chatMessageDao.insertMessage(message)
+
+        // Act
+        chatMessageDao.updateSyncStatus("msg1", ChatMessage.SyncStatus.SYNCED)
+
+        // Assert
+        val result = chatMessageDao.getMessageById("msg1")
+        assertEquals(ChatMessage.SyncStatus.SYNCED, result?.syncStatus)
+        }
+    }
+
+    @Test
+    fun `getUnsyncedMessages returns PENDING and FAILED messages`() { runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        chatMessageDao.insertMessages(listOf(
+            ChatMessage("msg1", conversationId = "conv1", senderId = 1, body = "Synced", timestamp = now, isFromMe = true, syncStatus = ChatMessage.SyncStatus.SYNCED),
+            ChatMessage("msg2", conversationId = "conv1", senderId = 1, body = "Pending", timestamp = now + 1, isFromMe = true, syncStatus = ChatMessage.SyncStatus.PENDING),
+            ChatMessage("msg3", conversationId = "conv1", senderId = 1, body = "Failed", timestamp = now + 2, isFromMe = true, syncStatus = ChatMessage.SyncStatus.FAILED)
+        ))
+
+        // Act
+        val result = chatMessageDao.getUnsyncedMessages()
+
+        // Assert - Only PENDING and FAILED
+        assertEquals(2, result.size)
+        assertEquals("Pending", result[0].body)
+        assertEquals("Failed", result[1].body)
+        }
+    }
+
+    @Test
+    fun `sync status transitions work correctly`() { runBlocking {
+        // Arrange
+        val message = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "Test",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true,
+            syncStatus = ChatMessage.SyncStatus.PENDING
+        )
+        chatMessageDao.insertMessage(message)
+
+        // Act & Assert - PENDING → SYNCED
+        chatMessageDao.updateSyncStatus("msg1", ChatMessage.SyncStatus.SYNCED)
+        assertEquals(ChatMessage.SyncStatus.SYNCED, chatMessageDao.getMessageById("msg1")?.syncStatus)
+
+        // Act & Assert - SYNCED → FAILED (manual retry scenario)
+        chatMessageDao.updateSyncStatus("msg1", ChatMessage.SyncStatus.FAILED)
+        assertEquals(ChatMessage.SyncStatus.FAILED, chatMessageDao.getMessageById("msg1")?.syncStatus)
+
+        // Act & Assert - FAILED → PENDING (retry)
+        chatMessageDao.updateSyncStatus("msg1", ChatMessage.SyncStatus.PENDING)
+        assertEquals(ChatMessage.SyncStatus.PENDING, chatMessageDao.getMessageById("msg1")?.syncStatus)
+        }
+    }
+
+    @Test
+    fun `message must have exactly one conversation or workspace ID`() { runBlocking {
+        // Arrange - Valid: conversationId only
+        val directMessage = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            workspaceId = null,
+            senderId = 1,
+            body = "Direct",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true
+        )
+
+        // Valid: workspaceId only
+        val workspaceMessage = ChatMessage(
+            id = "msg2",
+            conversationId = null,
+            workspaceId = "ws1",
+            senderId = 1,
+            body = "Workspace",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true
+        )
+
+        // Act
+        chatMessageDao.insertMessage(directMessage)
+        chatMessageDao.insertMessage(workspaceMessage)
+
+        // Assert
+        assertNotNull(chatMessageDao.getMessageById("msg1"))
+        assertNotNull(chatMessageDao.getMessageById("msg2"))
+        }
+    }
+
+    @Test
+    fun `hasMentions flag tracks mention presence`() { runBlocking {
+        // Arrange
+        val messageWithMention = ChatMessage(
+            id = "msg1",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "@bob check this",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true,
+            hasMentions = true
+        )
+
+        val messageWithoutMention = ChatMessage(
+            id = "msg2",
+            conversationId = "conv1",
+            senderId = 1,
+            body = "Regular message",
+            timestamp = System.currentTimeMillis(),
+            isFromMe = true,
+            hasMentions = false
+        )
+
+        // Act
+        chatMessageDao.insertMessages(listOf(messageWithMention, messageWithoutMention))
+
+        // Assert
+        assertEquals(true, chatMessageDao.getMessageById("msg1")?.hasMentions)
+        assertEquals(false, chatMessageDao.getMessageById("msg2")?.hasMentions)
+        }
+    }
+}

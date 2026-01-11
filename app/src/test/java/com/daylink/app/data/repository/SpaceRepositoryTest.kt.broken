@@ -1,0 +1,464 @@
+package com.daylink.app.data.repository
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.daylink.app.data.AppDatabase
+import com.daylink.app.data.local.dao.SpaceDao
+import com.daylink.app.data.local.entities.SpaceEntity
+import com.daylink.app.data.local.entities.WorkspaceEntity
+import com.daylink.app.data.remote.api.SpacesApi
+import com.daylink.app.data.remote.models.SpaceCreateRequest
+import com.daylink.app.data.remote.models.SpaceListResponse
+import com.daylink.app.data.remote.models.SpaceResponse
+import com.daylink.app.data.remote.models.SpaceUpdateRequest
+import com.daylink.app.util.ApiResult
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.kotlin.*
+import org.robolectric.RobolectricTestRunner
+import retrofit2.Response
+import java.util.UUID
+
+/**
+ * Unit tests for SpaceRepositoryImpl - Feature 019 Phase 5 User Story 2 (T055)
+ *
+ * Tests cover:
+ * - 5-minute cache TTL logic for spaces
+ * - API + Room DB caching integration
+ * - Workspace-scoped space queries
+ * - CRUD operations with API fallback
+ * - Cache invalidation on create/update/delete
+ *
+ * @since 2025-10-18
+ */
+@RunWith(RobolectricTestRunner::class)
+class SpaceRepositoryTest {
+
+    private lateinit var database: AppDatabase
+    private lateinit var spaceDao: SpaceDao
+    private lateinit var workspaceDao: com.daylink.app.data.local.dao.WorkspaceDao
+    private lateinit var spacesApi: SpacesApi
+    private lateinit var repository: SpaceRepositoryImpl
+
+    private val testWorkspaceId = UUID.randomUUID().toString()
+    private val testUserId = UUID.randomUUID().toString()
+
+    @Before
+    fun setUp() {
+        // Create in-memory database for testing
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+
+        spaceDao = database.spaceDao()
+        workspaceDao = database.workspaceDao()
+
+        // Mock API
+        spacesApi = mock()
+
+        // Create repository instance
+        repository = SpaceRepositoryImpl(
+            spaceDao = spaceDao,
+            spacesApi = spacesApi
+        )
+
+        // Insert test workspace
+        runTest {
+            workspaceDao.insert(
+                WorkspaceEntity(
+                    id = testWorkspaceId,
+                    name = "Test Workspace",
+                    ownerId = testUserId,
+                    storageQuotaGb = 100.0,
+                    createdAt = System.currentTimeMillis(),
+                    isArchived = false
+                )
+            )
+        }
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    // =====================================================================
+    // T055.1: Cache TTL Logic - Fresh Cache (<5 minutes)
+    // =====================================================================
+
+    @Test
+    fun getSpaces_withFreshCache_doesNotCallApi() = runTest {
+        // Given - Cache is fresh (synced 2 minutes ago)
+        val now = System.currentTimeMillis()
+        val cachedSpaces = listOf(
+            createTestSpace("space1", "Personal", lastSyncedAt = now - 2 * 60 * 1000)
+        )
+        spaceDao.insertAll(cachedSpaces)
+
+        // When
+        val result = repository.getSpaces(testWorkspaceId)
+
+        // Then - Should use cache (API not called)
+        assertTrue(result is ApiResult.Success)
+        assertEquals(1, (result as ApiResult.Success).data.size)
+        verify(spacesApi, never()).getSpaces(any())
+    }
+
+    // =====================================================================
+    // T055.2: Cache TTL Logic - Stale Cache (>5 minutes)
+    // =====================================================================
+
+    @Test
+    fun getSpaces_withStaleCache_callsApi() = runTest {
+        // Given - Cache is stale (synced 6 minutes ago)
+        val now = System.currentTimeMillis()
+        val cachedSpaces = listOf(
+            createTestSpace("space1", "Personal", lastSyncedAt = now - 6 * 60 * 1000)
+        )
+        spaceDao.insertAll(cachedSpaces)
+
+        // Given - API returns fresh data
+        val apiSpaces = listOf(
+            createSpaceResponse("space1", "Personal"),
+            createSpaceResponse("space2", "Work")
+        )
+        whenever(spacesApi.getSpaces(testWorkspaceId))
+            .thenReturn(Response.success(SpaceListResponse(spaces = apiSpaces, total = 2)))
+
+        // When
+        val result = repository.getSpaces(testWorkspaceId)
+
+        // Then - Should call API to refresh
+        assertTrue(result is ApiResult.Success)
+        assertEquals(2, (result as ApiResult.Success).data.size)
+        verify(spacesApi).getSpaces(testWorkspaceId)
+    }
+
+    // =====================================================================
+    // T055.3: Cache TTL Logic - No Cache (first load)
+    // =====================================================================
+
+    @Test
+    fun getSpaces_withNoCache_callsApi() = runTest {
+        // Given - No cached spaces
+        assertEquals(0, spaceDao.countByWorkspace(testWorkspaceId))
+
+        // Given - API returns default spaces
+        val apiSpaces = listOf(
+            createSpaceResponse("space1", "Personal"),
+            createSpaceResponse("space2", "Work")
+        )
+        whenever(spacesApi.getSpaces(testWorkspaceId))
+            .thenReturn(Response.success(SpaceListResponse(spaces = apiSpaces, total = 2)))
+
+        // When
+        val result = repository.getSpaces(testWorkspaceId)
+
+        // Then - Should fetch from API
+        assertTrue(result is ApiResult.Success)
+        assertEquals(2, (result as ApiResult.Success).data.size)
+        verify(spacesApi).getSpaces(testWorkspaceId)
+
+        // Then - Should cache in database
+        assertEquals(2, spaceDao.countByWorkspace(testWorkspaceId))
+    }
+
+    // =====================================================================
+    // T055.4: API Success - Updates Cache
+    // =====================================================================
+
+    @Test
+    fun getSpaces_apiSuccess_updatesCacheWithTimestamp() = runTest {
+        // Given - API returns spaces
+        val apiSpaces = listOf(
+            createSpaceResponse("space1", "Personal")
+        )
+        whenever(spacesApi.getSpaces(testWorkspaceId))
+            .thenReturn(Response.success(SpaceListResponse(spaces = apiSpaces, total = 1)))
+
+        val beforeCall = System.currentTimeMillis()
+
+        // When
+        val result = repository.getSpaces(testWorkspaceId)
+
+        val afterCall = System.currentTimeMillis()
+
+        // Then - Success result
+        assertTrue(result is ApiResult.Success)
+
+        // Then - Cache updated with fresh timestamp
+        val cachedSpaces = spaceDao.getSpacesByWorkspace(testWorkspaceId).first()
+        assertEquals(1, cachedSpaces.size)
+        assertNotNull(cachedSpaces[0].lastSyncedAt)
+        assertTrue(cachedSpaces[0].lastSyncedAt!! >= beforeCall)
+        assertTrue(cachedSpaces[0].lastSyncedAt!! <= afterCall)
+    }
+
+    // =====================================================================
+    // T055.5: API Failure - Returns Cached Data
+    // =====================================================================
+
+    @Test
+    fun getSpaces_apiFailure_returnsCachedData() = runTest {
+        // Given - Cached spaces exist (even if stale)
+        val now = System.currentTimeMillis()
+        val cachedSpaces = listOf(
+            createTestSpace("space1", "Personal", lastSyncedAt = now - 6 * 60 * 1000)
+        )
+        spaceDao.insertAll(cachedSpaces)
+
+        // Given - API fails
+        whenever(spacesApi.getSpaces(testWorkspaceId))
+            .thenReturn(Response.error(500, okhttp3.ResponseBody.create(null, "")))
+
+        // When
+        val result = repository.getSpaces(testWorkspaceId)
+
+        // Then - Should fallback to cached data (graceful degradation)
+        assertTrue(result is ApiResult.Success)
+        assertEquals(1, (result as ApiResult.Success).data.size)
+    }
+
+    // =====================================================================
+    // T055.6: API Failure - No Cache - Returns Error
+    // =====================================================================
+
+    @Test
+    fun getSpaces_apiFailure_noCache_returnsError() = runTest {
+        // Given - No cached spaces
+        assertEquals(0, spaceDao.countByWorkspace(testWorkspaceId))
+
+        // Given - API fails
+        whenever(spacesApi.getSpaces(testWorkspaceId))
+            .thenReturn(Response.error(500, okhttp3.ResponseBody.create(null, "")))
+
+        // When
+        val result = repository.getSpaces(testWorkspaceId)
+
+        // Then - Should return error (no fallback available)
+        assertTrue(result is ApiResult.Error)
+    }
+
+    // =====================================================================
+    // T055.7: Workspace Isolation - Only Returns Spaces from Correct Workspace
+    // =====================================================================
+
+    @Test
+    fun getSpaces_returnsOnlySpacesForGivenWorkspace() = runTest {
+        val workspace2Id = UUID.randomUUID().toString()
+
+        // Given - Spaces in two different workspaces
+        val now = System.currentTimeMillis()
+        spaceDao.insertAll(
+            listOf(
+                createTestSpace("space1", "Personal", workspaceId = testWorkspaceId, lastSyncedAt = now),
+                createTestSpace("space2", "Work", workspaceId = testWorkspaceId, lastSyncedAt = now),
+                createTestSpace("space3", "Personal", workspaceId = workspace2Id, lastSyncedAt = now)
+            )
+        )
+
+        // When - Get spaces for workspace 1
+        val result = repository.getSpaces(testWorkspaceId)
+
+        // Then - Should only return workspace 1 spaces
+        assertTrue(result is ApiResult.Success)
+        val spaces = (result as ApiResult.Success).data
+        assertEquals(2, spaces.size)
+        assertTrue(spaces.all { it.workspaceId == testWorkspaceId })
+    }
+
+    // =====================================================================
+    // T055.8: Create Space - Calls API and Invalidates Cache
+    // =====================================================================
+
+    @Test
+    fun createSpace_callsApiAndInvalidatesCache() = runTest {
+        // Given - API returns created space
+        val spaceId = UUID.randomUUID().toString()
+        val apiResponse = createSpaceResponse(spaceId, "Custom Space", icon = "star")
+        whenever(spacesApi.createSpace(eq(testWorkspaceId), any()))
+            .thenReturn(Response.success(apiResponse))
+
+        // When
+        val result = repository.createSpace(testWorkspaceId, "Custom Space", "star")
+
+        // Then - Should call API
+        assertTrue(result is ApiResult.Success)
+        verify(spacesApi).createSpace(
+            eq(testWorkspaceId),
+            argThat { request -> request.name == "Custom Space" && request.icon == "star" }
+        )
+
+        // Then - Should cache created space
+        val cachedSpace = spaceDao.getSpaceById(testWorkspaceId, spaceId)
+        assertNotNull(cachedSpace)
+        assertEquals("Custom Space", cachedSpace?.name)
+    }
+
+    // =====================================================================
+    // T055.9: Update Space - Calls API and Updates Cache
+    // =====================================================================
+
+    @Test
+    fun updateSpace_callsApiAndUpdatesCache() = runTest {
+        // Given - Existing space in cache
+        val spaceId = UUID.randomUUID().toString()
+        val existingSpace = createTestSpace(spaceId, "Personal", lastSyncedAt = System.currentTimeMillis())
+        spaceDao.insert(existingSpace)
+
+        // Given - API returns updated space
+        val updatedResponse = createSpaceResponse(spaceId, "Personal Updated", icon = "star")
+        whenever(spacesApi.updateSpace(eq(testWorkspaceId), eq(spaceId), any()))
+            .thenReturn(Response.success(updatedResponse))
+
+        // When
+        val result = repository.updateSpace(testWorkspaceId, spaceId, "Personal Updated", "star")
+
+        // Then - Should call API
+        assertTrue(result is ApiResult.Success)
+        verify(spacesApi).updateSpace(
+            eq(testWorkspaceId),
+            eq(spaceId),
+            argThat { request -> request.name == "Personal Updated" && request.icon == "star" }
+        )
+
+        // Then - Cache should be updated
+        val cachedSpace = spaceDao.getSpaceById(testWorkspaceId, spaceId)
+        assertEquals("Personal Updated", cachedSpace?.name)
+        assertEquals("star", cachedSpace?.icon)
+    }
+
+    // =====================================================================
+    // T055.10: Delete Space - Calls API and Removes from Cache
+    // =====================================================================
+
+    @Test
+    fun deleteSpace_callsApiAndRemovesFromCache() = runTest {
+        // Given - Existing space in cache
+        val spaceId = UUID.randomUUID().toString()
+        val existingSpace = createTestSpace(spaceId, "Custom", lastSyncedAt = System.currentTimeMillis())
+        spaceDao.insert(existingSpace)
+        assertTrue(spaceDao.exists(testWorkspaceId, spaceId))
+
+        // Given - API returns success
+        whenever(spacesApi.deleteSpace(testWorkspaceId, spaceId))
+            .thenReturn(Response.success(Unit))
+
+        // When
+        val result = repository.deleteSpace(testWorkspaceId, spaceId)
+
+        // Then - Should call API
+        assertTrue(result is ApiResult.Success)
+        verify(spacesApi).deleteSpace(testWorkspaceId, spaceId)
+
+        // Then - Should remove from cache
+        assertFalse(spaceDao.exists(testWorkspaceId, spaceId))
+    }
+
+    // =====================================================================
+    // T055.11: Get Space by Name - Uses Cache
+    // =====================================================================
+
+    @Test
+    fun getSpaceByName_returnsFromCache() = runTest {
+        // Given - Cached spaces
+        val now = System.currentTimeMillis()
+        val cachedSpaces = listOf(
+            createTestSpace("space1", "Personal", lastSyncedAt = now),
+            createTestSpace("space2", "Work", lastSyncedAt = now)
+        )
+        spaceDao.insertAll(cachedSpaces)
+
+        // When
+        val personal = repository.getSpaceByName(testWorkspaceId, "Personal")
+        val work = repository.getSpaceByName(testWorkspaceId, "Work")
+        val notFound = repository.getSpaceByName(testWorkspaceId, "NonExistent")
+
+        // Then
+        assertNotNull(personal)
+        assertEquals("Personal", personal?.name)
+
+        assertNotNull(work)
+        assertEquals("Work", work?.name)
+
+        assertNull(notFound)
+    }
+
+    // =====================================================================
+    // T055.12: Default Spaces - Auto-created by Backend
+    // =====================================================================
+
+    @Test
+    fun getSpaces_includesDefaultSpaces() = runTest {
+        // Given - API returns default spaces (created by backend)
+        val apiSpaces = listOf(
+            createSpaceResponse("space1", "Personal", icon = "home"),
+            createSpaceResponse("space2", "Work", icon = "work")
+        )
+        whenever(spacesApi.getSpaces(testWorkspaceId))
+            .thenReturn(Response.success(SpaceListResponse(spaces = apiSpaces, total = 2)))
+
+        // When
+        val result = repository.getSpaces(testWorkspaceId)
+
+        // Then - Should include both default spaces
+        assertTrue(result is ApiResult.Success)
+        val spaces = (result as ApiResult.Success).data
+        assertEquals(2, spaces.size)
+
+        val personal = spaces.find { it.name == "Personal" }
+        val work = spaces.find { it.name == "Work" }
+
+        assertNotNull(personal)
+        assertEquals("home", personal?.icon)
+
+        assertNotNull(work)
+        assertEquals("work", work?.icon)
+    }
+
+    // =====================================================================
+    // Helper Methods
+    // =====================================================================
+
+    private fun createTestSpace(
+        id: String,
+        name: String,
+        workspaceId: String = testWorkspaceId,
+        icon: String = "home",
+        lastSyncedAt: Long? = null
+    ): SpaceEntity {
+        return SpaceEntity(
+            id = id,
+            workspaceId = workspaceId,
+            name = name,
+            icon = icon,
+            createdBy = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = lastSyncedAt
+        )
+    }
+
+    private fun createSpaceResponse(
+        id: String,
+        name: String,
+        icon: String = "home"
+    ): SpaceResponse {
+        val now = kotlinx.datetime.Clock.System.now().toString()
+        return SpaceResponse(
+            id = id,
+            workspaceId = testWorkspaceId,
+            name = name,
+            icon = icon,
+            createdBy = testUserId,
+            createdAt = now,
+            updatedAt = now
+        )
+    }
+}

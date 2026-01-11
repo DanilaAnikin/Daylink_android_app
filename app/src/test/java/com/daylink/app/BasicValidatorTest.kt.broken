@@ -1,0 +1,84 @@
+package com.daylink.app
+
+import com.daylink.app.validation.BasicValidator
+import com.daylink.app.validation.ValidationResult
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+class BasicValidatorTest {
+
+    @Test
+    fun testValidateMessageDataClass() {
+        // When
+        val result = BasicValidator.validateMessageDataClass()
+
+        // Then
+        assertTrue(result)
+    }
+
+    @Test
+    fun testValidateUiStateDataClass() {
+        // When
+        val result = BasicValidator.validateUiStateDataClass()
+
+        // Then
+        assertTrue(result)
+    }
+
+    @Test
+    fun testValidateBasicMath() {
+        // When
+        val result = BasicValidator.validateBasicMath()
+
+        // Then
+        assertTrue(result)
+    }
+
+    @Test
+    fun testRunAllValidations() {
+        // When
+        val result = BasicValidator.runAllValidations()
+
+        // Then
+        assertNotNull(result)
+        assertTrue(result.totalCount > 0)
+        assertTrue(result.passCount >= 0)
+        assertTrue(result.passCount <= result.totalCount)
+        assertEquals(result.passCount == result.totalCount, result.allPassed)
+    }
+
+    @Test
+    fun testValidationResultCreation() {
+        // Given
+        val results = mapOf("Test" to true, "Test2" to false)
+        val allPassed = false
+
+        // When
+        val result = ValidationResult(results, allPassed)
+
+        // Then
+        assertEquals(results, result.results)
+        assertEquals(allPassed, result.allPassed)
+        assertEquals(2, result.totalCount)
+        assertEquals(1, result.passCount)
+        assertEquals(1, result.failCount)
+    }
+
+    @Test
+    fun testValidationResultCounts() {
+        // Given
+        val allPass = ValidationResult(mapOf("Test1" to true, "Test2" to true), true)
+        val someFail = ValidationResult(mapOf("Test1" to true, "Test2" to false, "Test3" to true), false)
+
+        // Then
+        assertEquals(2, allPass.passCount)
+        assertEquals(0, allPass.failCount)
+        assertEquals(2, allPass.totalCount)
+
+        assertEquals(2, someFail.passCount)
+        assertEquals(1, someFail.failCount)
+        assertEquals(3, someFail.totalCount)
+    }
+}

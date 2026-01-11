@@ -1,0 +1,85 @@
+// domain/usecases/SyncNotificationsUseCase.kt
+package com.danila.voiceassistant.domain.usecases
+
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.danila.voiceassistant.service.NotificationSyncWorker
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import timber.log.Timber
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Use case to trigger immediate notification sync (T121)
+ *
+ * **Feature**: 033 - Android Notifications System
+ * **Phase**: 10 - Background Services & Offline Support (T121)
+ *
+ * Triggers NotificationSyncWorker for immediate sync of pending notifications.
+ * Used when user manually requests sync or when app becomes active.
+ *
+ * **Responsibilities**:
+ * 1. Create OneTimeWorkRequest for NotificationSyncWorker
+ * 2. Set network constraint (CONNECTED)
+ * 3. Enqueue work request via WorkManager
+ *
+ * **Usage**:
+ * ```kotlin
+ * val useCase = SyncNotificationsUseCase(workManager)
+ * useCase.invoke()
+ * ```
+ *
+ * **WorkManager Benefits**:
+ * - Automatic retry with exponential backoff
+ * - Survives app restarts and device reboots
+ * - Respects Doze mode and battery optimization
+ * - Deduplicates duplicate sync requests
+ *
+ * @see NotificationSyncWorker Worker implementation
+ */
+@Singleton
+class SyncNotificationsUseCase @Inject constructor(
+    private val workManager: WorkManager
+) {
+
+    companion object {
+        private const val TAG = "SyncNotificationsUseCase"
+    }
+
+    /**
+     * Trigger immediate notification sync
+     *
+     * Creates one-time work request for NotificationSyncWorker.
+     * Returns immediately - actual sync happens asynchronously.
+     *
+     * @return Result indicating success (work enqueued) or failure
+     */
+    suspend operator fun invoke(): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            Timber.d("Triggering immediate notification sync")
+
+            // Create constraints (network connectivity required)
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            // Create one-time work request
+            val syncWorkRequest = OneTimeWorkRequestBuilder<NotificationSyncWorker>()
+                .setConstraints(constraints)
+                .build()
+
+            // Enqueue work
+            workManager.enqueue(syncWorkRequest)
+
+            Timber.i("Notification sync work enqueued successfully")
+            Result.success(Unit)
+
+        } catch (e: Exception) {
+            Timber.e(e, "Failed to trigger notification sync")
+            Result.failure(e)
+        }
+    }
+}

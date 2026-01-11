@@ -1,0 +1,196 @@
+package com.daylink.app.ui.viewmodel
+
+import com.daylink.app.data.local.dao.PageDao
+import com.daylink.app.data.local.entities.PageEntity
+import com.daylink.app.data.local.enums.SyncStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * SearchViewModelTest - Unit tests for SearchViewModel
+ *
+ * Tests:
+ * - Search query debounce (300ms)
+ * - Result caching (LRU 20 queries)
+ * - Offline search with cached content
+ * - Performance targets (<1s search)
+ *
+ * Part of Feature 020: Phase 4 - User Story 2 (Search and Quick Access)
+ * Task: T048
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SearchViewModelTest {
+
+    @Mock
+    private lateinit var pageDao: PageDao
+
+    private lateinit var viewModel: SearchViewModel
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `search query debounces input for 300ms`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        viewModel = SearchViewModel(pageDao)
+
+        `when`(pageDao.searchPages(eq(workspaceId), anyString()))
+            .thenReturn(flowOf(emptyList()))
+
+        // Act
+        viewModel.setSearchQuery("pro")
+        delay(100)
+        viewModel.setSearchQuery("proj")
+        delay(100)
+        viewModel.setSearchQuery("project")
+        testDispatcher.scheduler.advanceTimeBy(300) // Wait for debounce
+        testDispatcher.scheduler.runCurrent()
+
+        // Assert - should only search once after debounce completes
+        verify(pageDao, times(1)).searchPages(workspaceId, "project")
+    }
+
+    @Test
+    fun `search returns results under 1 second`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val mockPages = listOf(
+            PageEntity(
+                id = "page-1",
+                workspaceId = workspaceId,
+                spaceId = "space-1",
+                projectId = null,
+                parentPageId = null,
+                title = "Project Plan",
+                icon = "📋",
+                coverImageUrl = null,
+                nestingLevel = 0,
+                isFavorite = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = SyncStatus.SYNCED,
+                encryptedContent = null
+            )
+        )
+
+        `when`(pageDao.searchPages(workspaceId, "project"))
+            .thenReturn(flowOf(mockPages))
+
+        viewModel = SearchViewModel(pageDao)
+
+        // Act
+        val startTime = System.currentTimeMillis()
+        viewModel.setSearchQuery("project")
+        testDispatcher.scheduler.advanceTimeBy(300) // Wait for debounce
+        testDispatcher.scheduler.runCurrent()
+        val endTime = System.currentTimeMillis()
+
+        // Assert
+        assertTrue((endTime - startTime) < 1000, "Search took ${endTime - startTime}ms, expected <1000ms")
+        assertEquals(mockPages, viewModel.searchState.value.results)
+    }
+
+    @Test
+    fun `search caches results for repeated queries`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val mockPages = listOf(
+            PageEntity(
+                id = "page-1",
+                workspaceId = workspaceId,
+                spaceId = "space-1",
+                projectId = null,
+                parentPageId = null,
+                title = "Test Page",
+                icon = "📄",
+                coverImageUrl = null,
+                nestingLevel = 0,
+                isFavorite = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = SyncStatus.SYNCED,
+                encryptedContent = null
+            )
+        )
+
+        `when`(pageDao.searchPages(workspaceId, "test"))
+            .thenReturn(flowOf(mockPages))
+
+        viewModel = SearchViewModel(pageDao)
+
+        // Act
+        viewModel.setSearchQuery("test")
+        testDispatcher.scheduler.advanceTimeBy(300)
+        testDispatcher.scheduler.runCurrent()
+
+        viewModel.setSearchQuery("other")
+        testDispatcher.scheduler.advanceTimeBy(300)
+        testDispatcher.scheduler.runCurrent()
+
+        viewModel.setSearchQuery("test") // Should use cache
+        testDispatcher.scheduler.advanceTimeBy(300)
+        testDispatcher.scheduler.runCurrent()
+
+        // Assert - should only query database once, second "test" uses cache
+        verify(pageDao, times(1)).searchPages(workspaceId, "test")
+    }
+
+    @Test
+    fun `search works offline with cached content`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val cachedPages = listOf(
+            PageEntity(
+                id = "page-1",
+                workspaceId = workspaceId,
+                spaceId = "space-1",
+                projectId = null,
+                parentPageId = null,
+                title = "Offline Page",
+                icon = "📴",
+                coverImageUrl = null,
+                nestingLevel = 0,
+                isFavorite = false,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                syncStatus = SyncStatus.PENDING_SYNC,
+                encryptedContent = null
+            )
+        )
+
+        `when`(pageDao.searchPages(workspaceId, "offline"))
+            .thenReturn(flowOf(cachedPages))
+
+        viewModel = SearchViewModel(pageDao)
+
+        // Act
+        viewModel.setSearchQuery("offline")
+        testDispatcher.scheduler.advanceTimeBy(300)
+        testDispatcher.scheduler.runCurrent()
+
+        // Assert
+        assertEquals(cachedPages, viewModel.searchState.value.results)
+        assertTrue(viewModel.searchState.value.isOfflineSearch)
+    }
+}

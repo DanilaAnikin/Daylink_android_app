@@ -1,0 +1,343 @@
+package com.danila.voiceassistant.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.os.Build
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import com.danila.voiceassistant.R
+import com.danila.voiceassistant.data.AppDatabase
+import com.danila.voiceassistant.data.models.CapturedNotification
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.time.Instant
+import javax.inject.Inject
+
+/**
+ * Android NotificationListenerService for capturing device notifications.
+ *
+ * **Feature**: 030 - Notifications System (User Story 3: Android Notification Capture)
+ * **Tasks**: T082, T083, T084
+ *
+ * **Functionality**:
+ * - Captures all device notifications via NotificationListenerService API
+ * - Extracts metadata: app name, message text, timestamp
+ * - Saves to Room database with sync_status='pending'
+ * - Triggers NotificationSyncWorker to sync with backend API
+ * - Runs as foreground service for reliable background capture (Android 8.0+)
+ *
+ * **Notification Flow**:
+ * 1. Android posts notification to status bar
+ * 2. onNotificationPosted() callback receives StatusBarNotification
+ * 3. Extract metadata (app name, message, timestamp)
+ * 4. Skip Daylink's own notifications (avoid self-capture loop)
+ * 5. Save to Room database (captured_notifications table)
+ * 6. Trigger NotificationSyncWorker (one-time work request)
+ *
+ * **Foreground Service**:
+ * - Required for Android 8.0+ (API 26+) background operation
+ * - Shows persistent notification: "Daylink is capturing notifications"
+ * - Notification channel: "Notification Capture"
+ * - User can disable via Settings → Notification Access
+ *
+ * **Permission**:
+ * - Requires android.permission.BIND_NOTIFICATION_LISTENER_SERVICE
+ * - User must grant via Settings → Notification Access → Daylink
+ * - Check permission: NotificationManagerCompat.getEnabledListenerPackages()
+ *
+ * **Lifecycle**:
+ * - onCreate(): Start foreground service notification
+ * - onListenerConnected(): Log service connection
+ * - onNotificationPosted(): Capture notification
+ * - onListenerDisconnected(): Log service disconnection
+ * - onDestroy(): Clean up coroutine scope
+ *
+ * **Integration**:
+ * - Database: AppDatabase.notificationDao()
+ * - Sync: NotificationSyncWorker (WorkManager)
+ * - Manifest: Declared with BIND_NOTIFICATION_LISTENER_SERVICE permission
+ *
+ * @see CapturedNotification Entity for database schema
+ * @see NotificationDao DAO methods
+ * @see NotificationSyncWorker Backend API sync
+ *
+ * @property database Injected AppDatabase instance
+ */
+@AndroidEntryPoint
+class DaylinkNotificationListener : NotificationListenerService() {
+
+    @Inject
+    lateinit var database: AppDatabase
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    companion object {
+        private const val TAG = "DaylinkNotificationListener"
+
+        // Foreground service notification
+        private const val FOREGROUND_NOTIFICATION_ID = 2001
+        private const val CHANNEL_ID = "notification_capture_channel"
+        private const val CHANNEL_NAME = "Notification Capture"
+
+        // Self-package detection (avoid capturing Daylink's own notifications)
+        private const val SELF_PACKAGE = "com.danila.voiceassistant"
+
+        /**
+         * Check if notification listener permission is granted.
+         *
+         * @param context Application context
+         * @return true if permission granted, false otherwise
+         */
+        fun isPermissionGranted(context: Context): Boolean {
+            val componentName = ComponentName(context, DaylinkNotificationListener::class.java)
+            val enabledListeners = Settings.Secure.getString(
+                context.contentResolver,
+                "enabled_notification_listeners"
+            )
+            return enabledListeners?.contains(componentName.flattenToString()) == true
+        }
+
+        /**
+         * Open system notification listener settings.
+         *
+         * @param context Application context
+         */
+        fun openSettings(context: Context) {
+            val intent = android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            intent.flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+            context.startActivity(intent)
+        }
+    }
+
+    /**
+     * Service lifecycle: Create notification channel and start foreground service.
+     *
+     * **Android 8.0+ Requirement**:
+     * - Background services must show persistent notification
+     * - Prevents system from killing service
+     * - User can see service is running
+     *
+     * **Notification Channel**:
+     * - ID: notification_capture_channel
+     * - Name: Notification Capture
+     * - Importance: LOW (no sound/vibration)
+     */
+    override fun onCreate() {
+        super.onCreate()
+        Log.d(TAG, "Service created")
+
+        // T084: Start foreground service (required for Android 8.0+)
+        startForegroundServiceNotification()
+    }
+
+    /**
+     * Start foreground service with persistent notification.
+     *
+     * **Task**: T084 - Foreground Service Implementation
+     *
+     * Shows persistent notification to keep service alive in background.
+     * Required for Android 8.0+ (API 26+) to prevent system from killing service.
+     */
+    private fun startForegroundServiceNotification() {
+        // Create notification channel (Android 8.0+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_LOW // No sound/vibration
+            ).apply {
+                description = "Shows when Daylink is capturing device notifications"
+            }
+
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.createNotificationChannel(channel)
+        }
+
+        // Build persistent notification
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Daylink Notification Capture")
+            .setContentText("Capturing notifications for your assistant")
+            .setSmallIcon(R.drawable.ic_notification) // Ensure this icon exists
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setOngoing(true) // Cannot be dismissed by user
+            .build()
+
+        // Start foreground service (Android 8.0+ requirement)
+        startForeground(FOREGROUND_NOTIFICATION_ID, notification)
+
+        Log.d(TAG, "Foreground service started with notification")
+    }
+
+    /**
+     * Listener connected callback.
+     *
+     * Called when Android grants notification listener permission and service connects.
+     * Indicates service is ready to receive notifications.
+     */
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        Log.i(TAG, "NotificationListener connected - ready to capture notifications")
+    }
+
+    /**
+     * Listener disconnected callback.
+     *
+     * Called when user revokes permission or system disconnects service.
+     * Service will stop receiving notifications until permission is re-granted.
+     */
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        Log.w(TAG, "NotificationListener disconnected - permission may have been revoked")
+    }
+
+    /**
+     * Capture notification posted to Android status bar.
+     *
+     * **Task**: T083 - Implement onNotificationPosted
+     *
+     * **Flow**:
+     * 1. Extract metadata from StatusBarNotification
+     * 2. Skip Daylink's own notifications (avoid self-capture loop)
+     * 3. Truncate message to 50,000 character backend limit
+     * 4. Save to Room database with sync_status='pending'
+     * 5. Trigger NotificationSyncWorker for immediate sync attempt
+     *
+     * **Metadata Extraction**:
+     * - appName: sbn.packageName (e.g., "com.whatsapp")
+     * - message: notification.extras.getCharSequence(Notification.EXTRA_TEXT)
+     * - timestamp: sbn.postTime (when notification was posted to status bar)
+     *
+     * **Backend Limits**:
+     * - Message: 1-50,000 characters (truncate longer messages)
+     * - Source app: 255 characters (package names always fit)
+     *
+     * @param sbn StatusBarNotification containing notification data
+     */
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        super.onNotificationPosted(sbn)
+
+        if (sbn == null) {
+            Log.w(TAG, "Received null StatusBarNotification")
+            return
+        }
+
+        // T083: Extract metadata from notification
+        val packageName = sbn.packageName
+        val notification = sbn.notification
+        val timestamp = sbn.postTime
+
+        // Skip Daylink's own notifications (avoid self-capture loop)
+        if (packageName == SELF_PACKAGE) {
+            Log.d(TAG, "Skipping self-notification from Daylink app")
+            return
+        }
+
+        // Extract message text from notification extras
+        val extras = notification.extras
+        val messageText = when {
+            // Try EXTRA_TEXT (most common)
+            extras.containsKey(Notification.EXTRA_TEXT) -> {
+                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            }
+            // Try EXTRA_BIG_TEXT (BigTextStyle notifications)
+            extras.containsKey(Notification.EXTRA_BIG_TEXT) -> {
+                extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            }
+            // Try EXTRA_TITLE as fallback
+            extras.containsKey(Notification.EXTRA_TITLE) -> {
+                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            }
+            // No text found
+            else -> null
+        }
+
+        // Skip notifications without text content
+        if (messageText.isNullOrBlank()) {
+            Log.d(TAG, "Skipping notification from $packageName - no text content")
+            return
+        }
+
+        // Truncate message to backend limit (50,000 characters)
+        val truncatedMessage = messageText.take(CapturedNotification.MAX_MESSAGE_LENGTH)
+
+        Log.d(TAG, "Captured notification from $packageName: ${truncatedMessage.take(100)}...")
+
+        // Save to Room database asynchronously
+        serviceScope.launch {
+            try {
+                val capturedNotification = CapturedNotification(
+                    appName = packageName,
+                    message = truncatedMessage,
+                    timestamp = Instant.ofEpochMilli(timestamp),
+                    workspaceId = null, // Will be set by NotificationSyncWorker
+                    syncStatus = CapturedNotification.SYNC_STATUS_PENDING,
+                    createdAt = Instant.now()
+                )
+
+                val id = database.notificationDao().insert(capturedNotification)
+                Log.d(TAG, "Saved notification to database with ID: $id")
+
+                // Trigger sync worker for immediate sync attempt
+                triggerNotificationSync()
+
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to save notification to database", e)
+            }
+        }
+    }
+
+    /**
+     * Trigger NotificationSyncWorker to sync pending notifications.
+     *
+     * **Task**: T083 (part of onNotificationPosted flow)
+     *
+     * Creates one-time WorkManager request with network constraint.
+     * Worker will fetch pending notifications and POST to backend API.
+     *
+     * **Constraints**:
+     * - Network: CONNECTED (requires active internet connection)
+     *
+     * **WorkManager Benefits**:
+     * - Automatic retry with exponential backoff
+     * - Survives app restarts and device reboots
+     * - Respects Doze mode and battery optimization
+     */
+    private fun triggerNotificationSync() {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+
+        val syncWorkRequest = OneTimeWorkRequestBuilder<NotificationSyncWorker>()
+            .setConstraints(constraints)
+            .build()
+
+        WorkManager.getInstance(this).enqueue(syncWorkRequest)
+
+        Log.d(TAG, "Triggered NotificationSyncWorker for pending notifications")
+    }
+
+    /**
+     * Service lifecycle: Clean up coroutine scope.
+     *
+     * Cancels all running coroutines to prevent memory leaks.
+     */
+    override fun onDestroy() {
+        super.onDestroy()
+        serviceScope.cancel()
+        Log.d(TAG, "Service destroyed, coroutine scope cancelled")
+    }
+}

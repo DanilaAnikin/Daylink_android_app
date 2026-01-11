@@ -1,0 +1,608 @@
+package com.daylink.app.ui.viewmodels
+
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import com.daylink.app.data.config.WorkspacePreferences
+import com.daylink.app.data.local.entities.WorkspaceEntity
+import com.daylink.app.data.repository.WorkspaceRepository
+import com.daylink.app.network.models.User
+import com.daylink.app.network.models.WorkspaceRole
+import com.daylink.app.repository.AuthRepository
+import com.daylink.app.util.ApiResult
+import com.daylink.app.util.UiState
+import io.mockk.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.*
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.rules.TestRule
+import kotlin.system.measureTimeMillis
+
+/**
+ * Unit tests for WorkspaceViewModel.
+ *
+ * Tests multi-workspace support with focus on:
+ * - Workspace switching (T048 acceptance criteria)
+ * - EncryptedSharedPreferences persistence
+ * - Performance benchmarks (SC-004: <3s switch time)
+ * - Offline sync state handling (SC-007: "Syncing..." badge)
+ * - State management and reactivity
+ *
+ * Task: T048 [P] Phase 6 - Multi-Workspace Support Tests
+ * Feature: 018-fix-android-app
+ *
+ * Coverage:
+ * - switchWorkspace() updates currentWorkspaceId and persists
+ * - switchWorkspace() completes within 3 seconds (SC-004)
+ * - createWorkspace() shows "Syncing..." badge state immediately
+ * - 503/504 errors trigger "Working offline" indicator
+ * - Personal workspace sync on app launch
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class WorkspaceViewModelTest {
+
+    @get:Rule
+    val instantExecutorRule: TestRule = InstantTaskExecutorRule()
+
+    private lateinit var viewModel: WorkspaceViewModel
+    private lateinit var workspaceRepository: WorkspaceRepository
+    private lateinit var authRepository: AuthRepository
+    private lateinit var workspaceManager: com.daylink.app.data.config.WorkspaceManager
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    @Before
+    fun setup() {
+        Dispatchers.setMain(testDispatcher)
+
+        // Mock dependencies
+        workspaceRepository = mockk(relaxed = true)
+        authRepository = mockk(relaxed = true)
+        workspaceManager = mockk(relaxed = true)
+
+        // Default mock behavior
+        every { workspaceManager.currentWorkspaceId } returns MutableStateFlow<String?>(null)
+        every { workspaceManager.currentSpaceId } returns MutableStateFlow<String?>(null)
+        every { workspaceManager.setCurrentWorkspaceId(any()) } returns true
+        coEvery { workspaceManager.setCurrentSpaceId(any()) } returns true
+        coEvery { workspaceRepository.observeWorkspaces() } returns flowOf(emptyList())
+        coEvery { workspaceRepository.getUserRoleFlow(any(), any()) } returns flowOf(null)
+
+        viewModel = WorkspaceViewModel(workspaceRepository, authRepository, workspaceManager)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+        clearAllMocks()
+    }
+
+    // Helper function to create WorkspaceEntity instances with correct parameters
+    private fun createTestWorkspace(
+        id: String,
+        name: String,
+        ownerId: String = "user-123",
+        isArchived: Boolean = false,
+        storageQuotaGb: Double = 100.0
+    ): WorkspaceEntity {
+        return WorkspaceEntity(
+            id = id,
+            name = name,
+            storageQuotaGb = storageQuotaGb,
+            ownerId = ownerId,
+            createdAt = System.currentTimeMillis(),
+            isArchived = isArchived
+        )
+    }
+
+    // ============================================================================
+    // Workspace Switching Tests (SC-004)
+    // ============================================================================
+
+    @Test
+    fun `switchWorkspace updates currentWorkspaceId StateFlow`() = runTest {
+        // Given
+        val workspaceId = "workspace-123"
+        val collectedIds = mutableListOf<String?>()
+
+        // Collect emitted values in background
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.currentWorkspaceId.collect {
+                collectedIds.add(it)
+            }
+        }
+
+        // When
+        viewModel.switchWorkspace(workspaceId)
+        advanceUntilIdle()
+
+        // Then
+        assertTrue(
+            "currentWorkspaceId should emit new workspace ID",
+            collectedIds.contains(workspaceId)
+        )
+        assertEquals(
+            "currentWorkspaceId latest value should be workspace ID",
+            workspaceId,
+            viewModel.currentWorkspaceId.value
+        )
+
+        job.cancel()
+    }
+
+    @Test
+    fun `switchWorkspace persists to EncryptedSharedPreferences`() = runTest {
+        // Given
+        val workspaceId = "workspace-456"
+
+        // When
+        viewModel.switchWorkspace(workspaceId)
+        advanceUntilIdle()
+
+        // Then
+        verify(exactly = 1) {
+            workspaceManager.setCurrentWorkspaceId(workspaceId)
+        }
+    }
+
+    @Test
+    fun `switchWorkspace completes within 3 seconds`() = runTest {
+        // Given
+        val workspaceId = "workspace-789"
+
+        // When
+        val elapsedTime = measureTimeMillis {
+            viewModel.switchWorkspace(workspaceId)
+            advanceUntilIdle()
+        }
+
+        // Then
+        assertTrue(
+            "Workspace switch should complete within 3000ms (SC-004), actual: ${elapsedTime}ms",
+            elapsedTime < 3000
+        )
+    }
+
+    @Test
+    fun `switchWorkspace handles persistence failure gracefully`() = runTest {
+        // Given
+        val workspaceId = "workspace-fail"
+        every { workspaceManager.setCurrentWorkspaceId(any()) } returns false
+
+        // When
+        viewModel.switchWorkspace(workspaceId)
+        advanceUntilIdle()
+
+        // Then
+        // Verify error was logged to Crashlytics (through mock)
+        verify(exactly = 1) {
+            workspaceManager.setCurrentWorkspaceId(workspaceId)
+        }
+    }
+
+    @Test
+    fun `switchWorkspace multiple times updates correctly`() = runTest {
+        // Given
+        val workspace1 = "workspace-1"
+        val workspace2 = "workspace-2"
+        val workspace3 = "workspace-3"
+
+        // When
+        viewModel.switchWorkspace(workspace1)
+        advanceUntilIdle()
+
+        viewModel.switchWorkspace(workspace2)
+        advanceUntilIdle()
+
+        viewModel.switchWorkspace(workspace3)
+        advanceUntilIdle()
+
+        // Then
+        verify(exactly = 1) { workspaceManager.setCurrentWorkspaceId(workspace1) }
+        verify(exactly = 1) { workspaceManager.setCurrentWorkspaceId(workspace2) }
+        verify(exactly = 1) { workspaceManager.setCurrentWorkspaceId(workspace3) }
+    }
+
+    // ============================================================================
+    // Workspace Creation Tests (SC-007)
+    // ============================================================================
+
+    @Test
+    fun `createWorkspace shows Loading state immediately`() = runTest {
+        // Given
+        val workspaceName = "Team Alpha"
+        val collectedStates = mutableListOf<UiState<WorkspaceEntity>>()
+
+        // Mock repository to delay response (simulates network call)
+        coEvery { workspaceRepository.createWorkspace(any(), any()) } coAnswers {
+            delay(100) // Simulate network delay
+            ApiResult.Success(
+                createTestWorkspace(
+                    id = "new-workspace",
+                    name = workspaceName
+                )
+            )
+        }
+
+        // Collect state emissions in background
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.createWorkspaceState.collect {
+                collectedStates.add(it)
+            }
+        }
+
+        // When
+        viewModel.createWorkspace(workspaceName)
+        advanceTimeBy(10) // Just enough to see Loading state
+
+        // Then
+        assertTrue(
+            "createWorkspaceState should emit Loading state immediately",
+            collectedStates.any { it is UiState.Loading }
+        )
+
+        advanceUntilIdle()
+        job.cancel()
+    }
+
+    @Test
+    fun `createWorkspace transitions to Success state on API success`() = runTest {
+        // Given
+        val workspaceName = "Team Beta"
+        val workspaceId = "workspace-beta"
+        val createdWorkspace = createTestWorkspace(
+            id = workspaceId,
+            name = workspaceName
+        )
+
+        coEvery { workspaceRepository.createWorkspace(workspaceName, null) } returns
+            ApiResult.Success(createdWorkspace)
+
+        // When
+        viewModel.createWorkspace(workspaceName)
+        advanceUntilIdle()
+
+        // Then
+        val finalState = viewModel.createWorkspaceState.value
+        assertTrue(
+            "createWorkspaceState should be Success",
+            finalState is UiState.Success
+        )
+
+        if (finalState is UiState.Success) {
+            assertEquals("Workspace name should match", workspaceName, finalState.data.name)
+            assertEquals("Workspace ID should match", workspaceId, finalState.data.id)
+        }
+
+        // Should also switch to new workspace
+        assertEquals(
+            "currentWorkspaceId should be new workspace",
+            workspaceId,
+            viewModel.currentWorkspaceId.value
+        )
+    }
+
+    @Test
+    fun `createWorkspace transitions to Error state on API failure`() = runTest {
+        // Given
+        val workspaceName = "Team Gamma"
+        val errorMessage = "Network error"
+
+        coEvery { workspaceRepository.createWorkspace(workspaceName, null) } returns
+            ApiResult.Error(500, errorMessage)
+
+        // When
+        viewModel.createWorkspace(workspaceName)
+        advanceUntilIdle()
+
+        // Then
+        val finalState = viewModel.createWorkspaceState.value
+        assertTrue(
+            "createWorkspaceState should be Error",
+            finalState is UiState.Error
+        )
+
+        if (finalState is UiState.Error) {
+            assertEquals("Error message should match", errorMessage, finalState.message)
+        }
+    }
+
+    @Test
+    fun `createWorkspace handles 503 Service Unavailable error`() = runTest {
+        // Given
+        val workspaceName = "Team Delta"
+        val errorMessage = "Service temporarily unavailable"
+
+        coEvery { workspaceRepository.createWorkspace(workspaceName, null) } returns
+            ApiResult.Error(503, errorMessage)
+
+        // When
+        viewModel.createWorkspace(workspaceName)
+        advanceUntilIdle()
+
+        // Then
+        val finalState = viewModel.createWorkspaceState.value
+        assertTrue(
+            "createWorkspaceState should be Error for 503",
+            finalState is UiState.Error
+        )
+
+        // This error should trigger "Working offline" indicator in UI
+        if (finalState is UiState.Error) {
+            assertNotNull("Error message should be present", finalState.message)
+        }
+    }
+
+    @Test
+    fun `createWorkspace handles 504 Gateway Timeout error`() = runTest {
+        // Given
+        val workspaceName = "Team Epsilon"
+        val errorMessage = "Gateway timeout"
+
+        coEvery { workspaceRepository.createWorkspace(workspaceName, null) } returns
+            ApiResult.Error(504, errorMessage)
+
+        // When
+        viewModel.createWorkspace(workspaceName)
+        advanceUntilIdle()
+
+        // Then
+        val finalState = viewModel.createWorkspaceState.value
+        assertTrue(
+            "createWorkspaceState should be Error for 504",
+            finalState is UiState.Error
+        )
+
+        // This error should trigger "Working offline" indicator in UI
+        if (finalState is UiState.Error) {
+            assertNotNull("Error message should be present", finalState.message)
+        }
+    }
+
+    // ============================================================================
+    // Personal Workspace Sync Tests (FR-016)
+    // ============================================================================
+
+    @Test
+    fun `syncPersonalWorkspace sets Loading state immediately`() = runTest {
+        // Given
+        val collectedStates = mutableListOf<UiState<WorkspaceEntity>>()
+
+        coEvery { workspaceRepository.syncPersonalWorkspace() } coAnswers {
+            delay(100)
+            ApiResult.Success(
+                createTestWorkspace(
+                    id = "personal-workspace",
+                    name = "My Workspace"
+                )
+            )
+        }
+
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.syncState.collect {
+                collectedStates.add(it)
+            }
+        }
+
+        // When
+        viewModel.syncPersonalWorkspace()
+        advanceTimeBy(10)
+
+        // Then
+        assertTrue(
+            "syncState should emit Loading",
+            collectedStates.any { it is UiState.Loading }
+        )
+
+        advanceUntilIdle()
+        job.cancel()
+    }
+
+    @Test
+    fun `syncPersonalWorkspace sets currentWorkspaceId on success`() = runTest {
+        // Given
+        val personalWorkspaceId = "personal-123"
+        val personalWorkspace = createTestWorkspace(
+            id = personalWorkspaceId,
+            name = "My Workspace"
+        )
+
+        coEvery { workspaceRepository.syncPersonalWorkspace() } returns
+            ApiResult.Success(personalWorkspace)
+
+        // When
+        viewModel.syncPersonalWorkspace()
+        advanceUntilIdle()
+
+        // Then
+        verify(exactly = 1) {
+            workspaceManager.setCurrentWorkspaceId(personalWorkspaceId)
+        }
+
+        val finalState = viewModel.syncState.value
+        assertTrue("syncState should be Success", finalState is UiState.Success)
+    }
+
+    @Test
+    fun `syncPersonalWorkspace handles network error`() = runTest {
+        // Given
+        coEvery { workspaceRepository.syncPersonalWorkspace() } returns
+            ApiResult.NetworkError
+
+        // When
+        viewModel.syncPersonalWorkspace()
+        advanceUntilIdle()
+
+        // Then
+        val finalState = viewModel.syncState.value
+        assertTrue("syncState should be Error", finalState is UiState.Error)
+
+        if (finalState is UiState.Error) {
+            assertTrue(
+                "Error message should mention network",
+                finalState.message.contains("network", ignoreCase = true) ||
+                    finalState.message.contains("connection", ignoreCase = true)
+            )
+        }
+
+        // currentWorkspaceId should not be set
+        assertNull("currentWorkspaceId should remain null on error", viewModel.currentWorkspaceId.value)
+    }
+
+    @Test
+    fun `syncPersonalWorkspace handles API error`() = runTest {
+        // Given
+        val errorMessage = "Personal workspace not found"
+
+        coEvery { workspaceRepository.syncPersonalWorkspace() } returns
+            ApiResult.Error(404, errorMessage)
+
+        // When
+        viewModel.syncPersonalWorkspace()
+        advanceUntilIdle()
+
+        // Then
+        val finalState = viewModel.syncState.value
+        assertTrue("syncState should be Error", finalState is UiState.Error)
+
+        if (finalState is UiState.Error) {
+            assertNotNull("Error message should be present", finalState.message)
+        }
+    }
+
+    // ============================================================================
+    // Workspace List Observability Tests
+    // ============================================================================
+
+    @Test
+    fun `workspaces StateFlow emits repository data`() = runTest {
+        // Given
+        val testWorkspaces = listOf(
+            createTestWorkspace(
+                id = "workspace-1",
+                name = "Workspace 1"
+            ),
+            createTestWorkspace(
+                id = "workspace-2",
+                name = "Workspace 2"
+            )
+        )
+
+        coEvery { workspaceRepository.observeWorkspaces() } returns flowOf(testWorkspaces)
+        coEvery { workspaceRepository.getUserRoleFlow(any(), any()) } returns flowOf(null)
+
+        // When
+        val newViewModel = WorkspaceViewModel(workspaceRepository, authRepository, workspaceManager)
+        advanceUntilIdle()
+
+        // Then
+        val workspaces = newViewModel.workspaces.value
+        assertEquals("Should have 2 workspaces", 2, workspaces.size)
+        assertEquals("First workspace name should match", "Workspace 1", workspaces[0].name)
+        assertEquals("Second workspace name should match", "Workspace 2", workspaces[1].name)
+    }
+
+    // ============================================================================
+    // Delete Workspace Tests
+    // ============================================================================
+
+    @Test
+    fun `deleteWorkspace switches to first available workspace if deleting current`() = runTest {
+        // Given
+        val currentWorkspaceId = "workspace-delete"
+        val remainingWorkspaceId = "workspace-keep"
+        val workspaces = listOf(
+            createTestWorkspace(
+                id = currentWorkspaceId,
+                name = "To Delete"
+            ),
+            createTestWorkspace(
+                id = remainingWorkspaceId,
+                name = "To Keep"
+            )
+        )
+
+        // Mock workspace manager for this test
+        val testWorkspaceManager = mockk<com.daylink.app.data.config.WorkspaceManager>(relaxed = true)
+        val currentWorkspaceIdFlow = MutableStateFlow<String?>(currentWorkspaceId)
+        every { testWorkspaceManager.currentWorkspaceId } returns currentWorkspaceIdFlow
+        every { testWorkspaceManager.currentSpaceId } returns MutableStateFlow<String?>(null)
+        every { testWorkspaceManager.setCurrentWorkspaceId(any()) } answers {
+            currentWorkspaceIdFlow.value = firstArg()
+            true
+        }
+
+        coEvery { workspaceRepository.observeWorkspaces() } returns flowOf(workspaces)
+        coEvery { workspaceRepository.getUserRoleFlow(any(), any()) } returns flowOf(null)
+        coEvery { workspaceRepository.deleteWorkspace(currentWorkspaceId) } returns ApiResult.Success(Unit)
+
+        val newViewModel = WorkspaceViewModel(workspaceRepository, authRepository, testWorkspaceManager)
+        advanceUntilIdle()
+
+        // When
+        newViewModel.deleteWorkspace(currentWorkspaceId)
+        advanceUntilIdle()
+
+        // Then
+        verify {
+            testWorkspaceManager.setCurrentWorkspaceId(remainingWorkspaceId)
+        }
+    }
+
+    // ============================================================================
+    // Role Management Tests
+    // ============================================================================
+
+    @Test
+    fun `currentUserRole returns null when no workspace selected`() = runTest {
+        // Given
+        val collectedRoles = mutableListOf<WorkspaceRole?>()
+
+        val job = launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.currentUserRole.collect {
+                collectedRoles.add(it)
+            }
+        }
+
+        advanceUntilIdle()
+
+        // Then
+        assertTrue(
+            "currentUserRole should emit null when no workspace selected",
+            collectedRoles.all { it == null }
+        )
+
+        job.cancel()
+    }
+
+    @Test
+    fun `getCurrentUserId returns user ID from AuthRepository`() = runTest {
+        // Given
+        val userId = "user-123"
+        val mockUser = mockk<User> {
+            every { id } returns userId.toInt()
+        }
+        coEvery { authRepository.getCurrentUser() } returns Result.success(mockUser)
+
+        // When
+        val result = viewModel.getCurrentUserId()
+
+        // Then
+        assertEquals("Should return user ID", userId, result)
+    }
+
+    @Test
+    fun `getCurrentUserId returns null when not authenticated`() = runTest {
+        // Given
+        coEvery { authRepository.getCurrentUser() } returns Result.failure(Exception("Not authenticated"))
+
+        // When
+        val result = viewModel.getCurrentUserId()
+
+        // Then
+        assertNull("Should return null when not authenticated", result)
+    }
+}

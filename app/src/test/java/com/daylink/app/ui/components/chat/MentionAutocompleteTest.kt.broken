@@ -1,0 +1,303 @@
+package com.daylink.app.ui.components.chat
+
+import com.daylink.app.data.chat.User
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Unit tests for MentionAutocomplete component
+ *
+ * Tests removed member handling per FR-062:
+ * - Removed members (isActive=false) excluded from @ autocomplete
+ * - Historical mentions display "[Former Member]" for removed users
+ * - Active members shown normally with name + email
+ *
+ * Requirements: FR-019 to FR-027, FR-062
+ */
+class MentionAutocompleteTest {
+
+    /**
+     * Test scenario: Create workspace with 3 members, remove one member
+     * Verify autocomplete shows only 2 active members (removed member excluded)
+     *
+     * Requirement: FR-062 - Removed members excluded from @ autocomplete
+     */
+    @Test
+    fun testRemovedMemberExcludedFromAutocomplete() {
+        // Arrange: Create 3 workspace members
+        val activeUser1 = User(
+            id = 1,
+            username = "alice",
+            email = "alice@company.com",
+            firstName = "Alice",
+            lastName = "Smith",
+            avatarUrl = null,
+            isActive = true,
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val activeUser2 = User(
+            id = 2,
+            username = "bob",
+            email = "bob@company.com",
+            firstName = "Bob",
+            lastName = "Johnson",
+            avatarUrl = null,
+            isActive = true,
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val removedUser = User(
+            id = 3,
+            username = "charlie",
+            email = "charlie@company.com",
+            firstName = "Charlie",
+            lastName = "Brown",
+            avatarUrl = null,
+            isActive = false, // Removed from workspace
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val allMembers = listOf(activeUser1, activeUser2, removedUser)
+
+        // Act: Filter members for @ autocomplete (should exclude inactive)
+        val filteredMembers = allMembers.filter { it.isActive }
+
+        // Assert: Only 2 active members shown
+        assertEquals(2, filteredMembers.size)
+        assertTrue(filteredMembers.contains(activeUser1))
+        assertTrue(filteredMembers.contains(activeUser2))
+        assertFalse(filteredMembers.contains(removedUser))
+    }
+
+    /**
+     * Test historical mention display for removed users
+     *
+     * When a user is removed from workspace but has historical mentions,
+     * display "[Former Member]" instead of their name
+     *
+     * Requirement: FR-062 - Historical mentions show former member indicator
+     */
+    @Test
+    fun testHistoricalMentionDisplayForRemovedUser() {
+        // Arrange: Create a removed user with historical mention
+        val removedUser = User(
+            id = 3,
+            username = "charlie",
+            email = "charlie@company.com",
+            firstName = "Charlie",
+            lastName = "Brown",
+            avatarUrl = null,
+            isActive = false, // Removed from workspace
+            cachedAt = System.currentTimeMillis()
+        )
+
+        // Act: Get display name for mention
+        val displayName = if (removedUser.isActive) {
+            removedUser.displayName
+        } else {
+            "[Former Member]"
+        }
+
+        // Assert: Shows former member indicator
+        assertEquals("[Former Member]", displayName)
+    }
+
+    /**
+     * Test @ autocomplete with query filtering on active members only
+     *
+     * Requirement: FR-020 - Filter suggestions by query
+     * Requirement: FR-062 - Exclude removed members from filtering
+     */
+    @Test
+    fun testQueryFilteringExcludesRemovedMembers() {
+        // Arrange: Create workspace members with query "a"
+        val aliceActive = User(
+            id = 1,
+            username = "alice",
+            email = "alice@company.com",
+            firstName = "Alice",
+            lastName = "Smith",
+            avatarUrl = null,
+            isActive = true,
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val aliceRemoved = User(
+            id = 2,
+            username = "alice_old",
+            email = "alice.old@company.com",
+            firstName = "Alice",
+            lastName = "Johnson",
+            avatarUrl = null,
+            isActive = false, // Removed
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val bobActive = User(
+            id = 3,
+            username = "bob",
+            email = "bob@company.com",
+            firstName = "Bob",
+            lastName = "Davis",
+            avatarUrl = null,
+            isActive = true,
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val allMembers = listOf(aliceActive, aliceRemoved, bobActive)
+
+        // Act: Filter by query "alice" (only active members)
+        val query = "alice"
+        val filteredMembers = allMembers
+            .filter { it.isActive } // Exclude removed members
+            .filter { user ->
+                user.username.contains(query, ignoreCase = true) ||
+                user.email.contains(query, ignoreCase = true) ||
+                user.displayName.contains(query, ignoreCase = true)
+            }
+            .take(5) // Max 5 suggestions
+
+        // Assert: Only active Alice shown, removed Alice excluded
+        assertEquals(1, filteredMembers.size)
+        assertTrue(filteredMembers.contains(aliceActive))
+        assertFalse(filteredMembers.contains(aliceRemoved))
+    }
+
+    /**
+     * Test max 5 suggestions limit with removed members excluded
+     *
+     * Requirement: FR-023b - Max 5 suggestions
+     * Requirement: FR-062 - Count only active members towards limit
+     */
+    @Test
+    fun testMaxFiveSuggestionsExcludingRemovedMembers() {
+        // Arrange: Create 8 members (6 active, 2 removed)
+        val activeMembers = (1..6).map { id ->
+            User(
+                id = id,
+                username = "user$id",
+                email = "user$id@company.com",
+                firstName = "User",
+                lastName = "$id",
+                avatarUrl = null,
+                isActive = true,
+                cachedAt = System.currentTimeMillis()
+            )
+        }
+
+        val removedMembers = (7..8).map { id ->
+            User(
+                id = id,
+                username = "user$id",
+                email = "user$id@company.com",
+                firstName = "User",
+                lastName = "$id",
+                avatarUrl = null,
+                isActive = false, // Removed
+                cachedAt = System.currentTimeMillis()
+            )
+        }
+
+        val allMembers = activeMembers + removedMembers
+
+        // Act: Filter for autocomplete (max 5, only active)
+        val query = "user" // Matches all users
+        val filteredMembers = allMembers
+            .filter { it.isActive } // Exclude removed
+            .filter { user ->
+                user.username.contains(query, ignoreCase = true) ||
+                user.email.contains(query, ignoreCase = true)
+            }
+            .take(5) // Max 5
+
+        // Assert: Exactly 5 active members shown (not 7)
+        assertEquals(5, filteredMembers.size)
+        // Verify all are active
+        assertTrue(filteredMembers.all { it.isActive })
+        // Verify removed members not included
+        assertFalse(filteredMembers.any { it.id in 7..8 })
+    }
+
+    /**
+     * Test email disambiguation for removed vs active members
+     *
+     * Requirement: FR-025 - Email disambiguation for similar names
+     * Requirement: FR-062 - Removed members excluded even with similar names
+     */
+    @Test
+    fun testEmailDisambiguationWithRemovedMembers() {
+        // Arrange: Two users with same name, one removed
+        val johnActive = User(
+            id = 1,
+            username = "john_smith",
+            email = "john.smith@company.com",
+            firstName = "John",
+            lastName = "Smith",
+            avatarUrl = null,
+            isActive = true,
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val johnRemoved = User(
+            id = 2,
+            username = "john_doe",
+            email = "john.doe@company.com",
+            firstName = "John",
+            lastName = "Doe",
+            avatarUrl = null,
+            isActive = false, // Removed
+            cachedAt = System.currentTimeMillis()
+        )
+
+        val allMembers = listOf(johnActive, johnRemoved)
+
+        // Act: Filter for "john" (active only)
+        val query = "john"
+        val filteredMembers = allMembers
+            .filter { it.isActive }
+            .filter { user ->
+                user.username.contains(query, ignoreCase = true) ||
+                user.displayName.contains(query, ignoreCase = true)
+            }
+
+        // Assert: Only active John shown (no need for email disambiguation)
+        assertEquals(1, filteredMembers.size)
+        assertEquals("john.smith@company.com", filteredMembers[0].email)
+    }
+
+    /**
+     * Test that removed member can still be displayed in historical messages
+     * but NOT in new @ autocomplete suggestions
+     *
+     * Requirement: FR-062 - Historical mentions preserved, new mentions blocked
+     */
+    @Test
+    fun testHistoricalVsNewMentionHandling() {
+        // Arrange: User was active (historical mention) but now removed
+        val user = User(
+            id = 1,
+            username = "charlie",
+            email = "charlie@company.com",
+            firstName = "Charlie",
+            lastName = "Brown",
+            avatarUrl = null,
+            isActive = false, // Currently removed
+            cachedAt = System.currentTimeMillis()
+        )
+
+        // Act: Check if user can be mentioned in new messages
+        val canMentionInNewMessage = user.isActive
+
+        // Check display name for historical mention
+        val historicalDisplayName = if (user.isActive) {
+            user.displayName
+        } else {
+            "[Former Member]"
+        }
+
+        // Assert: Cannot mention in new messages, but historical shows indicator
+        assertFalse(canMentionInNewMessage)
+        assertEquals("[Former Member]", historicalDisplayName)
+    }
+}

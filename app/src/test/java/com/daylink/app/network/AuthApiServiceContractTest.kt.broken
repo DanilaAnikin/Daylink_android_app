@@ -1,0 +1,642 @@
+package com.daylink.app.network
+
+import com.daylink.app.network.models.*
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import retrofit2.HttpException
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
+
+/**
+ * Contract tests for AuthApiService
+ *
+ * These tests verify that the Android app's API contract matches the backend FastAPI implementation.
+ * Tests use MockWebServer to simulate backend responses.
+ *
+ * IMPORTANT: These tests MUST pass before deployment to ensure API compatibility.
+ */
+class AuthApiServiceContractTest {
+
+    private lateinit var mockWebServer: MockWebServer
+    private lateinit var authApiService: AuthApiService
+
+    @Before
+    fun setup() {
+        mockWebServer = MockWebServer()
+        mockWebServer.start()
+
+        val retrofit = Retrofit.Builder()
+            .baseUrl(mockWebServer.url("/"))
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+
+        authApiService = retrofit.create(AuthApiService::class.java)
+    }
+
+    @After
+    fun tearDown() {
+        mockWebServer.shutdown()
+    }
+
+    /**
+     * T013: Contract test for POST /otp/check-auth-config
+     *
+     * Verifies:
+     * - Request accepts email in JSON body
+     * - Response contains: email, authentication_method, is_email_verified, requires_email_verification
+     * - Response schema matches data-model.md Section 3
+     */
+    @Test
+    fun testCheckAuthConfig_Success() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "email": "user@example.com",
+                    "authentication_method": "password_only",
+                    "is_email_verified": true,
+                    "requires_email_verification": false
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = EmailCheckRequest(email = "user@example.com")
+
+        // Act
+        val response = authApiService.checkAuthConfig(request)
+
+        // Assert
+        assertNotNull("Response should not be null", response)
+        assertEquals("Email should match request", "user@example.com", response.email)
+        assertEquals("Auth method should be password_only", "password_only", response.authenticationMethod)
+        assertTrue("Email should be verified", response.isEmailVerified)
+        assertFalse("Email verification should not be required", response.requiresEmailVerification)
+
+        // Verify request
+        val recordedRequest = mockWebServer.takeRequest()
+        assertEquals("POST", recordedRequest.method)
+        assertEquals("/otp/check-auth-config", recordedRequest.path)
+        assertTrue("Request body should contain email", recordedRequest.body.readUtf8().contains("user@example.com"))
+    }
+
+    @Test
+    fun testCheckAuthConfig_UserNotFound() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(404)
+            .setBody("""{"detail": "User not found"}""")
+        mockWebServer.enqueue(mockResponse)
+
+        val request = EmailCheckRequest(email = "nonexistent@example.com")
+
+        // Act & Assert
+        try {
+            authApiService.checkAuthConfig(request)
+            fail("Should throw HttpException for 404")
+        } catch (e: HttpException) {
+            assertEquals("Should return 404 status code", 404, e.code())
+        }
+    }
+
+    /**
+     * T014: Contract test for POST /otp/login
+     *
+     * Verifies three scenarios:
+     * 1. Success with tokens (authentication complete)
+     * 2. Email verification required (next_step: "email_verification")
+     * 3. OTP required for 2FA (next_step: "otp_required")
+     */
+    @Test
+    fun testLogin_PasswordSuccess() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test",
+                    "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refresh",
+                    "token_type": "Bearer",
+                    "expires_in": 1800,
+                    "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "user@example.com",
+                        "username": "testuser",
+                        "first_name": "Test",
+                        "last_name": "User",
+                        "is_email_verified": true,
+                        "authentication_method": "password_only",
+                        "is_admin": false,
+                        "created_at": 1696089600000,
+                        "last_login_at": 1728000000000
+                    },
+                    "next_step": null
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = LoginRequest(
+            email = "user@example.com",
+            password = "SecurePassword123",
+            rememberMe = true
+        )
+
+        // Act
+        val response = authApiService.login(request)
+
+        // Assert
+        assertNotNull("Access token should be present", response.accessToken)
+        assertNotNull("Refresh token should be present", response.refreshToken)
+        assertEquals("Token type should be Bearer", "Bearer", response.tokenType)
+        assertEquals("Expires in should be 1800 seconds", 1800L, response.expiresIn)
+        assertNotNull("User object should be present", response.user)
+        assertEquals("User email should match", "user@example.com", response.user.email)
+        assertNull("Next step should be null for complete auth", response.nextStep)
+    }
+
+    @Test
+    fun testLogin_EmailVerificationRequired() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "access_token": null,
+                    "refresh_token": null,
+                    "token_type": "Bearer",
+                    "expires_in": 0,
+                    "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "unverified@example.com",
+                        "username": null,
+                        "first_name": null,
+                        "last_name": null,
+                        "is_email_verified": false,
+                        "authentication_method": "password_only",
+                        "is_admin": false,
+                        "created_at": 1696089600000,
+                        "last_login_at": null
+                    },
+                    "next_step": "email_verification"
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = LoginRequest(
+            email = "unverified@example.com",
+            password = "SecurePassword123"
+        )
+
+        // Act
+        val response = authApiService.login(request)
+
+        // Assert
+        assertNull("Access token should be null", response.accessToken)
+        assertNull("Refresh token should be null", response.refreshToken)
+        assertEquals("Next step should be email_verification", "email_verification", response.nextStep)
+        assertFalse("Email should not be verified", response.user.isEmailVerified)
+    }
+
+    @Test
+    fun testLogin_OtpRequired() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "access_token": null,
+                    "refresh_token": null,
+                    "token_type": "Bearer",
+                    "expires_in": 0,
+                    "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "2fa@example.com",
+                        "username": "2fauser",
+                        "first_name": null,
+                        "last_name": null,
+                        "is_email_verified": true,
+                        "authentication_method": "password_then_otp",
+                        "is_admin": false,
+                        "created_at": 1696089600000,
+                        "last_login_at": 1728000000000
+                    },
+                    "next_step": "otp_required"
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = LoginRequest(
+            email = "2fa@example.com",
+            password = "SecurePassword123"
+        )
+
+        // Act
+        val response = authApiService.login(request)
+
+        // Assert
+        assertNull("Access token should be null before OTP", response.accessToken)
+        assertEquals("Next step should be otp_required", "otp_required", response.nextStep)
+        assertEquals("Auth method should be password_then_otp", "password_then_otp", response.user.authenticationMethod)
+    }
+
+    @Test
+    fun testLogin_InvalidCredentials() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(401)
+            .setBody("""{"detail": "Invalid email or password"}""")
+        mockWebServer.enqueue(mockResponse)
+
+        val request = LoginRequest(
+            email = "user@example.com",
+            password = "WrongPassword"
+        )
+
+        // Act & Assert
+        try {
+            authApiService.login(request)
+            fail("Should throw HttpException for 401")
+        } catch (e: HttpException) {
+            assertEquals("Should return 401 status code", 401, e.code())
+        }
+    }
+
+    /**
+     * T015: Contract test for POST /otp/request-login-otp
+     *
+     * Verifies:
+     * - Success response with expires_at, delivery_method, cooldown_seconds
+     * - Rate limit (429) response with cooldown_seconds
+     */
+    @Test
+    fun testRequestLoginOtp_Success() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "message": "OTP code sent to your email address",
+                    "expires_at": 1728001200000,
+                    "delivery_method": "email",
+                    "cooldown_seconds": 0
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        // Act
+        val response = authApiService.requestLoginOtp(
+            email = "user@example.com",
+            deliveryMethod = "email"
+        )
+
+        // Assert
+        assertNotNull("Response should not be null", response)
+        assertEquals("Message should confirm OTP sent", "OTP code sent to your email address", response.message)
+        assertEquals("Delivery method should be email", "email", response.deliveryMethod)
+        assertEquals("Cooldown should be 0 initially", 0, response.cooldownSeconds)
+        assertTrue("Expires at should be in future", response.expiresAt > System.currentTimeMillis())
+    }
+
+    @Test
+    fun testRequestLoginOtp_RateLimit() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(429)
+            .setBody("""
+                {
+                    "detail": "Too many OTP requests. Please wait 45 seconds before trying again.",
+                    "cooldown_seconds": 45
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        // Act & Assert
+        try {
+            authApiService.requestLoginOtp(
+                email = "user@example.com",
+                deliveryMethod = "email"
+            )
+            fail("Should throw HttpException for 429")
+        } catch (e: HttpException) {
+            assertEquals("Should return 429 status code", 429, e.code())
+            val errorBody = e.response()?.errorBody()?.string()
+            assertTrue("Error body should contain cooldown info", errorBody?.contains("cooldown_seconds") == true)
+        }
+    }
+
+    /**
+     * T016: Contract test for POST /otp/verify
+     *
+     * Verifies four scenarios:
+     * 1. Success with tokens (login/2FA purpose)
+     * 2. Invalid OTP (401) with remaining_attempts
+     * 3. Expired OTP (410) with expired flag
+     * 4. Max attempts exceeded (423) with max_attempts_exceeded flag
+     */
+    @Test
+    fun testVerifyOtp_Success() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "success": true,
+                    "message": "OTP verified successfully",
+                    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.test",
+                    "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refresh",
+                    "token_type": "Bearer",
+                    "expires_in": 1800,
+                    "user": {
+                        "id": "550e8400-e29b-41d4-a716-446655440000",
+                        "email": "user@example.com",
+                        "username": "otpuser",
+                        "first_name": null,
+                        "last_name": null,
+                        "is_email_verified": true,
+                        "authentication_method": "otp_only",
+                        "is_admin": false,
+                        "created_at": 1696089600000,
+                        "last_login_at": 1728000000000
+                    },
+                    "remaining_attempts": null,
+                    "expired": null,
+                    "max_attempts_exceeded": null
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = OtpVerificationRequest(
+            email = "user@example.com",
+            otpCode = "123456",
+            purpose = "login"
+        )
+
+        // Act
+        val response = authApiService.verifyOtp(request)
+
+        // Assert
+        assertTrue("Success should be true", response.success)
+        assertNotNull("Access token should be present", response.accessToken)
+        assertNotNull("Refresh token should be present", response.refreshToken)
+        assertNotNull("User should be present", response.user)
+        assertEquals("Token type should be Bearer", "Bearer", response.tokenType)
+    }
+
+    @Test
+    fun testVerifyOtp_InvalidCode() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(401)
+            .setBody("""
+                {
+                    "detail": "Invalid OTP code. 2 attempts remaining.",
+                    "remaining_attempts": 2
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = OtpVerificationRequest(
+            email = "user@example.com",
+            otpCode = "999999",
+            purpose = "login"
+        )
+
+        // Act & Assert
+        try {
+            authApiService.verifyOtp(request)
+            fail("Should throw HttpException for 401")
+        } catch (e: HttpException) {
+            assertEquals("Should return 401 status code", 401, e.code())
+            val errorBody = e.response()?.errorBody()?.string()
+            assertTrue("Error should contain remaining attempts", errorBody?.contains("remaining_attempts") == true)
+        }
+    }
+
+    @Test
+    fun testVerifyOtp_Expired() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(410)
+            .setBody("""
+                {
+                    "detail": "OTP code has expired. Request a new code.",
+                    "expired": true
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = OtpVerificationRequest(
+            email = "user@example.com",
+            otpCode = "123456",
+            purpose = "login"
+        )
+
+        // Act & Assert
+        try {
+            authApiService.verifyOtp(request)
+            fail("Should throw HttpException for 410")
+        } catch (e: HttpException) {
+            assertEquals("Should return 410 status code", 410, e.code())
+        }
+    }
+
+    @Test
+    fun testVerifyOtp_MaxAttemptsExceeded() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(423)
+            .setBody("""
+                {
+                    "detail": "Maximum OTP verification attempts exceeded. Request a new code.",
+                    "max_attempts_exceeded": true
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = OtpVerificationRequest(
+            email = "user@example.com",
+            otpCode = "999999",
+            purpose = "login"
+        )
+
+        // Act & Assert
+        try {
+            authApiService.verifyOtp(request)
+            fail("Should throw HttpException for 423")
+        } catch (e: HttpException) {
+            assertEquals("Should return 423 status code", 423, e.code())
+        }
+    }
+
+    /**
+     * T017: Contract test for POST /auth/refresh
+     *
+     * Verifies:
+     * - Success response with new access_token, refresh_token (token rotation)
+     * - Invalid refresh token (401) error
+     */
+    @Test
+    fun testRefreshToken_Success() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.new_access",
+                    "refresh_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.new_refresh",
+                    "token_type": "Bearer",
+                    "expires_in": 1800
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        val request = RefreshTokenRequest(
+            refreshToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.old_refresh"
+        )
+
+        // Act
+        val response = authApiService.refreshToken(request)
+
+        // Assert
+        assertNotNull("New access token should be present", response.accessToken)
+        assertNotNull("New refresh token should be present", response.refreshToken)
+        assertEquals("Token type should be Bearer", "Bearer", response.tokenType)
+        assertEquals("Expires in should be 1800 seconds", 1800L, response.expiresIn)
+        assertNotEquals("Refresh token should be rotated (different from request)",
+            request.refreshToken, response.refreshToken)
+    }
+
+    @Test
+    fun testRefreshToken_InvalidToken() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(401)
+            .setBody("""{"detail": "Invalid or expired refresh token"}""")
+        mockWebServer.enqueue(mockResponse)
+
+        val request = RefreshTokenRequest(
+            refreshToken = "invalid_token"
+        )
+
+        // Act & Assert
+        try {
+            authApiService.refreshToken(request)
+            fail("Should throw HttpException for 401")
+        } catch (e: HttpException) {
+            assertEquals("Should return 401 status code", 401, e.code())
+        }
+    }
+
+    /**
+     * T018: Contract test for GET /auth/me
+     *
+     * Verifies:
+     * - Success response with User object
+     * - Invalid token (401) error
+     */
+    @Test
+    fun testGetCurrentUser_Success() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""
+                {
+                    "id": "550e8400-e29b-41d4-a716-446655440000",
+                    "email": "user@example.com",
+                    "username": "testuser",
+                    "first_name": "Test",
+                    "last_name": "User",
+                    "is_email_verified": true,
+                    "authentication_method": "password_only",
+                    "is_admin": false,
+                    "created_at": 1696089600000,
+                    "last_login_at": 1728000000000
+                }
+            """.trimIndent())
+        mockWebServer.enqueue(mockResponse)
+
+        // Act
+        val response = authApiService.getCurrentUser()
+
+        // Assert
+        assertNotNull("User should not be null", response)
+        assertEquals("User email should match", "user@example.com", response.email)
+        assertEquals("Username should match", "testuser", response.username)
+        assertTrue("Email should be verified", response.isEmailVerified)
+        assertFalse("Should not be admin", response.isAdmin)
+    }
+
+    @Test
+    fun testGetCurrentUser_Unauthorized() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(401)
+            .setBody("""{"detail": "Could not validate credentials"}""")
+        mockWebServer.enqueue(mockResponse)
+
+        // Act & Assert
+        try {
+            authApiService.getCurrentUser()
+            fail("Should throw HttpException for 401")
+        } catch (e: HttpException) {
+            assertEquals("Should return 401 status code", 401, e.code())
+        }
+    }
+
+    /**
+     * T019: Contract test for POST /auth/logout
+     *
+     * Verifies:
+     * - Success response with message
+     */
+    @Test
+    fun testLogout_Success() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(200)
+            .setBody("""{"message": "Logged out successfully"}""")
+        mockWebServer.enqueue(mockResponse)
+
+        val request = LogoutRequest(
+            refreshToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.refresh"
+        )
+
+        // Act
+        val response = authApiService.logout(request)
+
+        // Assert
+        assertNotNull("Response should not be null", response)
+        assertEquals("Message should confirm logout", "Logged out successfully", response.message)
+
+        // Verify request contains refresh token
+        val recordedRequest = mockWebServer.takeRequest()
+        assertTrue("Request body should contain refresh_token",
+            recordedRequest.body.readUtf8().contains("refresh_token"))
+    }
+
+    @Test
+    fun testLogout_Unauthorized() = runBlocking {
+        // Arrange
+        val mockResponse = MockResponse()
+            .setResponseCode(401)
+            .setBody("""{"detail": "Could not validate credentials"}""")
+        mockWebServer.enqueue(mockResponse)
+
+        val request = LogoutRequest(
+            refreshToken = "invalid_token"
+        )
+
+        // Act & Assert
+        try {
+            authApiService.logout(request)
+            fail("Should throw HttpException for 401")
+        } catch (e: HttpException) {
+            assertEquals("Should return 401 status code", 401, e.code())
+        }
+    }
+}

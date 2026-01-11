@@ -1,0 +1,647 @@
+package com.daylink.app.data.repository
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.daylink.app.data.AppDatabase
+import com.daylink.app.data.local.dao.OutboxDao
+import com.daylink.app.data.local.dao.ProjectDao
+import com.daylink.app.data.local.entities.ProjectEntity
+import com.daylink.app.data.local.enums.Priority
+import com.daylink.app.data.local.enums.ProjectStatus
+import com.daylink.app.data.remote.api.ProjectsApi
+import com.daylink.app.data.remote.models.CreateProjectRequest
+import com.daylink.app.data.remote.models.ProjectResponse
+import com.daylink.app.data.remote.models.UpdateProjectRequest
+import com.daylink.app.util.ApiResult
+import com.daylink.app.util.NetworkMonitor
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.mockito.kotlin.*
+import org.robolectric.RobolectricTestRunner
+import retrofit2.Response
+import java.util.UUID
+import kotlinx.coroutines.runBlocking
+
+/**
+ * Unit tests for ProjectRepositoryImpl - T021 Implementation
+ *
+ * Tests cover:
+ * - T021.1: Projects persist immediately after createProject() call
+ * - T021.2: Projects filtered by workspace_id correctly
+ * - T021.3: updateProject() actually updates status/priority (T016 bug fix verification)
+ * - T021.4: Projects persist after repository re-instantiation (simulates app restart)
+ * - T021.5: Optimistic insert happens before API call
+ * - T021.6: Projects survive offline scenarios
+ *
+ * @since 2025-10-16
+ * @see ProjectRepositoryImpl
+ * @see T016, T017, T019 for related implementation tasks
+ */
+@RunWith(RobolectricTestRunner::class)
+class ProjectRepositoryTest {
+
+    private lateinit var database: AppDatabase
+    private lateinit var projectDao: ProjectDao
+    private lateinit var outboxDao: OutboxDao
+    private lateinit var workspaceDao: com.daylink.app.data.local.dao.WorkspaceDao
+    private lateinit var workspaceMembershipDao: com.daylink.app.data.local.dao.WorkspaceMembershipDao
+    private lateinit var projectsApi: ProjectsApi
+    private lateinit var networkMonitor: NetworkMonitor
+    private lateinit var authRepository: com.daylink.app.repository.AuthRepository
+    private lateinit var repository: ProjectRepositoryImpl
+
+    private val testWorkspaceId = UUID.randomUUID().toString()
+    private val testUserId = UUID.randomUUID().toString()
+
+    @Before
+    fun setUp() {
+        // Create in-memory database for testing
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+
+        projectDao = database.projectDao()
+        outboxDao = database.outboxDao()
+        workspaceDao = database.workspaceDao()
+        workspaceMembershipDao = database.orgWorkspaceMembershipDao()
+
+        // Mock API, network monitor, and auth repository
+        projectsApi = mock()
+        networkMonitor = mock {
+            on { isOnline } doReturn false  // Default to offline for pessimistic testing
+        }
+        authRepository = mock {
+            on { runBlocking { getCurrentUser() } } doReturn Result.success(
+                com.daylink.app.network.models.User(
+                    id = testUserId.hashCode(),  // Convert UUID to Int for User id
+                    email = "test@example.com",
+                    username = "testuser",
+                    firstName = "Test",
+                    lastName = "User",
+                    isEmailVerified = false,
+                    authenticationMethod = "password_only",
+                    isAdmin = false,
+                    createdAt = "2024-01-01T00:00:00Z",
+                    lastLoginAt = null
+                )
+            )
+        }
+
+        // Create repository instance
+        repository = ProjectRepositoryImpl(
+            projectDao = projectDao,
+            projectsApi = projectsApi,
+            outboxDao = outboxDao,
+            networkMonitor = networkMonitor,
+            workspaceDao = workspaceDao,
+            workspaceMembershipDao = workspaceMembershipDao,
+            authRepository = authRepository
+        )
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    // ============================================================================
+    // T021.1: Projects persist immediately after createProject() call
+    // ============================================================================
+
+    @Test
+    fun `T021_1 - createProject persists to Room immediately even when offline`() = runTest {
+        // Arrange
+        val request = CreateProjectRequest(
+            title = "Test Project",
+            workspaceId = testWorkspaceId,
+            description = "Test Description"
+        )
+
+        // Act - Create project while offline
+        val result = repository.createProject(request)
+
+        // Assert - Should return NetworkError since offline
+        assertTrue("Expected NetworkError when offline", result is ApiResult.NetworkError)
+
+        // Assert - Project should still be persisted locally (T019 requirement)
+        val projects = projectDao.getByWorkspace(testWorkspaceId).first()
+        assertEquals("Expected 1 project in database", 1, projects.size)
+
+        val savedProject = projects[0]
+        assertEquals("Title should match", request.title, savedProject.title)
+        assertEquals("Description should match", request.description, savedProject.description)
+        assertEquals("Workspace ID should match", testWorkspaceId, savedProject.workspaceId)
+        assertEquals("Status should default to ACTIVE", ProjectStatus.ACTIVE, savedProject.status)
+        assertEquals("Priority should default to MEDIUM", Priority.MEDIUM, savedProject.priority)
+    }
+
+    @Test
+    fun `T021_1 - createProject persists before API call when online`() = runTest {
+        // Arrange
+        val request = CreateProjectRequest(
+            title = "Online Project",
+            workspaceId = testWorkspaceId,
+            description = "Created online"
+        )
+
+        // Mock online status
+        whenever(networkMonitor.isOnline).thenReturn(true)
+
+        // Mock API response
+        val serverProjectId = UUID.randomUUID().toString()
+        val apiResponse = ProjectResponse(
+            id = serverProjectId,
+            workspaceId = testWorkspaceId,
+            title = request.title,
+            description = request.description,
+            status = "active",  // Backend returns lowercase string
+            priority = "medium",  // Backend returns lowercase string
+            progress = 0.0,  // Backend returns Double
+            createdByUserId = testUserId,
+            createdAt = "2024-01-01T00:00:00Z",
+            updatedAt = "2024-01-01T00:00:00Z"
+        )
+        whenever(projectsApi.createProject(any())).thenReturn(Response.success(apiResponse))
+
+        // Act
+        val result = repository.createProject(request)
+
+        // Assert - Should succeed
+        assertTrue("Expected Success when online with valid API", result is ApiResult.Success)
+
+        // Assert - Project exists in database (with server ID)
+        val projects = projectDao.getByWorkspace(testWorkspaceId).first()
+        assertTrue("Expected at least 1 project in database", projects.isNotEmpty())
+
+        val savedProject = projects.find { it.id == serverProjectId }
+        assertNotNull("Expected project with server ID", savedProject)
+        assertEquals("Title should match", request.title, savedProject?.title)
+    }
+
+    // ============================================================================
+    // T021.2: Projects filtered by workspace_id correctly
+    // ============================================================================
+
+    @Test
+    fun `T021_2 - getProjectsByWorkspace filters by workspace_id only`() = runTest {
+        // Arrange - Create projects in two different workspaces
+        val workspace1 = UUID.randomUUID().toString()
+        val workspace2 = UUID.randomUUID().toString()
+
+        val project1 = ProjectEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspace1,
+            title = "Workspace 1 Project",
+            description = "In workspace 1",
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.HIGH,
+            progress = 0,
+            createdByUserId = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        val project2 = ProjectEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspace2,
+            title = "Workspace 2 Project",
+            description = "In workspace 2",
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.LOW,
+            progress = 0,
+            createdByUserId = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        val project3 = ProjectEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspace1,
+            title = "Workspace 1 Project 2",
+            description = "Another in workspace 1",
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.MEDIUM,
+            progress = 50,
+            createdByUserId = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        projectDao.insert(project1)
+        projectDao.insert(project2)
+        projectDao.insert(project3)
+
+        // Act - Query workspace 1
+        val workspace1Projects = repository.getProjectsByWorkspace(workspace1).first()
+
+        // Assert - Should only return workspace 1 projects (T017 requirement)
+        assertEquals("Expected 2 projects in workspace 1", 2, workspace1Projects.size)
+        assertTrue("Expected project1 in results", workspace1Projects.any { it.id == project1.id })
+        assertTrue("Expected project3 in results", workspace1Projects.any { it.id == project3.id })
+        assertFalse("Should NOT include project2 from workspace 2", workspace1Projects.any { it.id == project2.id })
+
+        // Act - Query workspace 2
+        val workspace2Projects = repository.getProjectsByWorkspace(workspace2).first()
+
+        // Assert - Should only return workspace 2 projects
+        assertEquals("Expected 1 project in workspace 2", 1, workspace2Projects.size)
+        assertEquals("Expected project2 in results", project2.id, workspace2Projects[0].id)
+    }
+
+    // ============================================================================
+    // T021.3: updateProject() actually updates status/priority (T016 bug fix)
+    // ============================================================================
+
+    @Test
+    fun `T021_3 - updateProject actually changes status and priority (T016 bug fix)`() = runTest {
+        // Arrange - Create initial project
+        val projectId = UUID.randomUUID().toString()
+        val originalProject = ProjectEntity(
+            id = projectId,
+            workspaceId = testWorkspaceId,
+            title = "Original Title",
+            description = "Original Description",
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.LOW,
+            progress = 0,
+            createdByUserId = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+        projectDao.insert(originalProject)
+
+        // Act - Update status and priority
+        val updateRequest = UpdateProjectRequest(
+            title = null,  // Don't update title
+            description = null,  // Don't update description
+            status = ProjectStatus.COMPLETED,  // Change status
+            priority = Priority.HIGH,  // Change priority
+            progress = 100  // Change progress
+        )
+
+        // Offline mode to test optimistic update without API call
+        whenever(networkMonitor.isOnline).thenReturn(false)
+        val result = repository.updateProject(projectId, updateRequest)
+
+        // Assert - Update should succeed (returns NetworkError due to offline, but local update happens)
+        assertTrue("Expected NetworkError when offline", result is ApiResult.NetworkError)
+
+        // Assert - Project should be updated locally with new status/priority (T016 FIX)
+        val updatedProject = projectDao.getById(projectId)
+        assertNotNull("Project should still exist", updatedProject)
+
+        // CRITICAL TEST: Verify T016 bug fix - status and priority actually updated
+        // BEFORE FIX: status = request.status?.let { original.status } ?: original.status (WRONG!)
+        // AFTER FIX: status = request.status ?: original.status (CORRECT!)
+        assertEquals("Status should be COMPLETED (T016 bug fix)", ProjectStatus.COMPLETED, updatedProject?.status)
+        assertEquals("Priority should be HIGH (T016 bug fix)", Priority.HIGH, updatedProject?.priority)
+        assertEquals("Progress should be 100", 100, updatedProject?.progress)
+
+        // Original values should be preserved when not in request
+        assertEquals("Title should remain unchanged", originalProject.title, updatedProject?.title)
+        assertEquals("Description should remain unchanged", originalProject.description, updatedProject?.description)
+    }
+
+    // ============================================================================
+    // T021.4: Projects persist after repository re-instantiation (app restart)
+    // ============================================================================
+
+    @Test
+    fun `T021_4 - projects persist across repository re-instantiation (simulates app restart)`() = runTest {
+        // Arrange - Create project with first repository instance
+        val request = CreateProjectRequest(
+            title = "Persistent Project",
+            workspaceId = testWorkspaceId,
+            description = "Should survive app restart"
+        )
+
+        repository.createProject(request)
+
+        // Act - Destroy repository and create new instance (simulates app restart)
+        val newRepository = ProjectRepositoryImpl(
+            projectDao = projectDao,  // Same database instance
+            projectsApi = mock(),
+            outboxDao = outboxDao,
+            networkMonitor = networkMonitor,
+            workspaceDao = workspaceDao,
+            workspaceMembershipDao = workspaceMembershipDao,
+            authRepository = authRepository
+        )
+
+        // Query from new repository instance
+        val projects = newRepository.getProjectsByWorkspace(testWorkspaceId).first()
+
+        // Assert - Project should still exist (T019 requirement - immediate persistence)
+        assertEquals("Expected 1 project to survive restart", 1, projects.size)
+        assertEquals("Title should match", request.title, projects[0].title)
+        assertEquals("Description should match", request.description, projects[0].description)
+        assertEquals("Workspace ID should match", testWorkspaceId, projects[0].workspaceId)
+    }
+
+    // ============================================================================
+    // T021.5: Optimistic insert happens BEFORE API call
+    // ============================================================================
+
+    @Test
+    fun `T021_5 - optimistic insert occurs before API call (T019 requirement)`() = runTest {
+        // Arrange
+        val request = CreateProjectRequest(
+            title = "Optimistic Project",
+            workspaceId = testWorkspaceId,
+            description = "Inserted before API"
+        )
+
+        // Mock online but slow API (simulates network delay)
+        whenever(networkMonitor.isOnline).thenReturn(true)
+        var apiCallMade = false
+        whenever(projectsApi.createProject(any())).thenAnswer {
+            apiCallMade = true
+            // Verify project already exists in database BEFORE API returns
+            val projectsBeforeApiResponse = runBlocking { projectDao.getByWorkspace(testWorkspaceId).first() }
+            assertEquals("Project should exist BEFORE API returns", 1, projectsBeforeApiResponse.size)
+
+            Response.success(ProjectResponse(
+                id = UUID.randomUUID().toString(),
+                workspaceId = testWorkspaceId,
+                title = request.title,
+                description = request.description,
+                status = "active",  // Backend returns lowercase string
+                priority = "medium",  // Backend returns lowercase string
+                progress = 0.0,  // Backend returns Double
+                createdByUserId = testUserId,
+                createdAt = "2024-01-01T00:00:00Z",
+                updatedAt = "2024-01-01T00:00:00Z"
+            ))
+        }
+
+        // Act
+        repository.createProject(request)
+
+        // Assert
+        assertTrue("API should have been called", apiCallMade)
+        val finalProjects = projectDao.getByWorkspace(testWorkspaceId).first()
+        assertTrue("Project should exist after API call", finalProjects.isNotEmpty())
+    }
+
+    // ============================================================================
+    // T021.6: Projects survive offline scenarios
+    // ============================================================================
+
+    @Test
+    fun `T021_6 - projects created offline survive and sync when online`() = runTest {
+        // Phase 1: Create project while offline
+        val request = CreateProjectRequest(
+            title = "Offline Project",
+            workspaceId = testWorkspaceId,
+            description = "Created without network"
+        )
+
+        whenever(networkMonitor.isOnline).thenReturn(false)
+        repository.createProject(request)
+
+        // Verify project exists locally
+        val offlineProjects = projectDao.getByWorkspace(testWorkspaceId).first()
+        assertEquals("Project should exist locally when offline", 1, offlineProjects.size)
+        val localProjectId = offlineProjects[0].id
+
+        // Phase 2: Simulate coming back online and syncing
+        whenever(networkMonitor.isOnline).thenReturn(true)
+
+        // Mock server accepting the project
+        val serverProjectId = UUID.randomUUID().toString()
+        val apiResponse = ProjectResponse(
+            id = serverProjectId,
+            workspaceId = testWorkspaceId,
+            title = request.title,
+            description = request.description,
+            status = "active",  // Backend returns lowercase string
+            priority = "medium",  // Backend returns lowercase string
+            progress = 0.0,  // Backend returns Double
+            createdByUserId = testUserId,
+            createdAt = "2024-01-01T00:00:00Z",
+            updatedAt = "2024-01-01T00:00:00Z"
+        )
+        whenever(projectsApi.createProject(any())).thenReturn(Response.success(apiResponse))
+
+        // Simulate retry (would be done by outbox worker)
+        repository.createProject(request)
+
+        // Assert - Both local and server projects may exist (depending on cleanup timing)
+        val onlineProjects = projectDao.getByWorkspace(testWorkspaceId).first()
+        assertTrue("At least one project should exist after sync", onlineProjects.isNotEmpty())
+
+        // Server project should exist
+        val serverProject = onlineProjects.find { it.id == serverProjectId }
+        assertNotNull("Server project should exist", serverProject)
+        assertEquals("Server project title should match", request.title, serverProject?.title)
+    }
+
+    // ============================================================================
+    // T058: Workspace Data Isolation Tests
+    // ============================================================================
+
+    @Test
+    fun `T058_1 - projects filtered by workspace_id only (100 percent isolation)`() = runTest {
+        // Arrange - Create 2 workspaces
+        val workspaceA = UUID.randomUUID().toString()
+        val workspaceB = UUID.randomUUID().toString()
+
+        val workspaceAEntity = com.daylink.app.data.local.entities.WorkspaceEntity(
+            id = workspaceA,
+            name = "Workspace A",
+            ownerId = testUserId,
+            storageQuotaGb = 100.0,
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        )
+        val workspaceBEntity = com.daylink.app.data.local.entities.WorkspaceEntity(
+            id = workspaceB,
+            name = "Workspace B",
+            ownerId = testUserId,
+            storageQuotaGb = 100.0,
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        )
+        workspaceDao.insert(workspaceAEntity)
+        workspaceDao.insert(workspaceBEntity)
+
+        // Create projects in each workspace
+        val projectA1 = ProjectEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspaceA,
+            title = "Project A1",
+            description = "In workspace A",
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.HIGH,
+            progress = 0,
+            createdByUserId = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+        val projectA2 = ProjectEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspaceA,
+            title = "Project A2",
+            description = "Also in workspace A",
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.MEDIUM,
+            progress = 50,
+            createdByUserId = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+        val projectB1 = ProjectEntity(
+            id = UUID.randomUUID().toString(),
+            workspaceId = workspaceB,
+            title = "Project B1",
+            description = "In workspace B",
+            status = ProjectStatus.ACTIVE,
+            priority = Priority.LOW,
+            progress = 25,
+            createdByUserId = testUserId,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            lastSyncedAt = null
+        )
+
+        projectDao.insert(projectA1)
+        projectDao.insert(projectA2)
+        projectDao.insert(projectB1)
+
+        // Act - Query workspace A projects
+        val workspaceAProjects = repository.getProjectsByWorkspace(workspaceA).first()
+
+        // Assert - Should ONLY return workspace A projects (SC-005: 100% isolation)
+        assertEquals("Expected exactly 2 projects in workspace A", 2, workspaceAProjects.size)
+        assertTrue("Expected projectA1", workspaceAProjects.any { it.id == projectA1.id })
+        assertTrue("Expected projectA2", workspaceAProjects.any { it.id == projectA2.id })
+        assertFalse("Should NOT include projectB1 (0% data leakage)", workspaceAProjects.any { it.id == projectB1.id })
+
+        // Act - Query workspace B projects
+        val workspaceBProjects = repository.getProjectsByWorkspace(workspaceB).first()
+
+        // Assert - Should ONLY return workspace B projects (SC-005: 100% isolation)
+        assertEquals("Expected exactly 1 project in workspace B", 1, workspaceBProjects.size)
+        assertEquals("Expected projectB1", projectB1.id, workspaceBProjects[0].id)
+        assertFalse("Should NOT include projectA1", workspaceBProjects.any { it.id == projectA1.id })
+        assertFalse("Should NOT include projectA2", workspaceBProjects.any { it.id == projectA2.id })
+    }
+
+    @Test
+    fun `T058_2 - workspace validation creates placeholder if not found`() = runTest {
+        // Arrange - Clear database to ensure workspace doesn't exist
+        val nonExistentWorkspaceId = UUID.randomUUID().toString()
+
+        // Verify workspace doesn't exist
+        val workspaceBefore = workspaceDao.getById(nonExistentWorkspaceId)
+        assertNull("Workspace should not exist before project creation", workspaceBefore)
+
+        // Act - Attempt to create project with invalid workspace ID
+        // (This simulates bug scenario where workspace_id is invalid)
+        val request = CreateProjectRequest(
+            title = "Orphaned Project",
+            workspaceId = nonExistentWorkspaceId,
+            description = "Created with invalid workspace_id"
+        )
+
+        // Since we can't override the workspace ID directly, we'll test by calling
+        // createProject with the nonExistentWorkspaceId in the request
+        repository.createProject(request)
+
+        // Assert - Placeholder workspace should be created (FR-054)
+        val workspaceAfter = workspaceDao.getById(nonExistentWorkspaceId)
+        assertNotNull("Placeholder workspace should be created", workspaceAfter)
+        assertEquals("Placeholder workspace should have correct name", "Unknown Workspace", workspaceAfter?.name)
+        // Note: In actual T057 implementation, Crashlytics log should also be verified
+    }
+
+    @Test
+    fun `T058_3 - SC-005 verified - 100 percent data isolation between workspaces`() = runTest {
+        // Arrange - Create 10 projects in workspace A, 10 in workspace B
+        val workspaceA = UUID.randomUUID().toString()
+        val workspaceB = UUID.randomUUID().toString()
+
+        // Create workspaces
+        workspaceDao.insert(com.daylink.app.data.local.entities.WorkspaceEntity(
+            id = workspaceA,
+            name = "Workspace A",
+            ownerId = testUserId,
+            storageQuotaGb = 100.0,
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        ))
+        workspaceDao.insert(com.daylink.app.data.local.entities.WorkspaceEntity(
+            id = workspaceB,
+            name = "Workspace B",
+            ownerId = testUserId,
+            storageQuotaGb = 100.0,
+            createdAt = System.currentTimeMillis(),
+            isArchived = false
+        ))
+
+        // Create 10 projects in each workspace
+        for (i in 1..10) {
+            projectDao.insert(ProjectEntity(
+                id = UUID.randomUUID().toString(),
+                workspaceId = workspaceA,
+                title = "Workspace A Project $i",
+                description = "Project $i in workspace A",
+                status = ProjectStatus.ACTIVE,
+                priority = Priority.MEDIUM,
+                progress = i * 10,
+                createdByUserId = testUserId,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                lastSyncedAt = null
+            ))
+
+            projectDao.insert(ProjectEntity(
+                id = UUID.randomUUID().toString(),
+                workspaceId = workspaceB,
+                title = "Workspace B Project $i",
+                description = "Project $i in workspace B",
+                status = ProjectStatus.ACTIVE,
+                priority = Priority.HIGH,
+                progress = i * 5,
+                createdByUserId = testUserId,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis(),
+                lastSyncedAt = null
+            ))
+        }
+
+        // Act - Query workspace A
+        val workspaceAProjects = repository.getProjectsByWorkspace(workspaceA).first()
+
+        // Assert - Exactly 10 projects in workspace A
+        assertEquals("Expected exactly 10 projects in workspace A", 10, workspaceAProjects.size)
+
+        // Verify NO workspace B projects leaked into workspace A results
+        val leakedProjects = workspaceAProjects.count { it.workspaceId == workspaceB }
+        assertEquals("SC-005 CRITICAL: 0% data leakage - no workspace B projects in A results", 0, leakedProjects)
+
+        // Act - Query workspace B
+        val workspaceBProjects = repository.getProjectsByWorkspace(workspaceB).first()
+
+        // Assert - Exactly 10 projects in workspace B
+        assertEquals("Expected exactly 10 projects in workspace B", 10, workspaceBProjects.size)
+
+        // Verify NO workspace A projects leaked into workspace B results
+        val leakedProjectsB = workspaceBProjects.count { it.workspaceId == workspaceA }
+        assertEquals("SC-005 CRITICAL: 0% data leakage - no workspace A projects in B results", 0, leakedProjectsB)
+
+        // SC-005 SUCCESS: 100% data isolation verified
+    }
+}

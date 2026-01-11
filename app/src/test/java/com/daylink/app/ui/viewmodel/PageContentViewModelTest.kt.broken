@@ -1,0 +1,321 @@
+package com.daylink.app.ui.viewmodel
+
+import com.daylink.app.data.local.entities.BlockEntity
+import com.daylink.app.data.local.entities.PageEntity
+import com.daylink.app.data.local.enums.BlockType
+import com.daylink.app.data.local.enums.SyncStatus
+import com.daylink.app.repository.ContentRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.assertNotNull
+
+/**
+ * PageContentViewModelTest - Unit tests for PageContentViewModel
+ *
+ * Tests:
+ * - Block loading from repository
+ * - Auto-save with 2s debounce
+ * - Block reordering (sortOrder updates)
+ * - Block insertion at correct position
+ * - Block deletion
+ * - Content updates trigger auto-save
+ *
+ * Part of Feature 020: Phase 5 - User Story 3 (View and Edit Page Content)
+ * Task: T060
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PageContentViewModelTest {
+
+    @Mock
+    private lateinit var contentRepository: ContentRepository
+
+    private lateinit var viewModel: PageContentViewModel
+    private val testDispatcher = StandardTestDispatcher()
+
+    private val testPageId = "page-123"
+    private val testWorkspaceId = "ws-123"
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `loadBlocks should fetch blocks from repository and update state`() = runTest {
+        // Arrange
+        val mockBlocks = listOf(
+            createTestBlock("block-1", 0, BlockType.HEADING_1, "Title"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Content"),
+            createTestBlock("block-3", 2, BlockType.BULLET_LIST, "Item 1")
+        )
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(mockBlocks))
+
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+
+        // Act
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        val state = viewModel.blocksState.value
+        assertEquals(3, state.size)
+        assertEquals("Title", state[0].content)
+        assertEquals(BlockType.HEADING_1, state[0].type)
+        verify(contentRepository, times(1)).getBlocksByPage(testPageId)
+    }
+
+    @Test
+    fun `updateBlockContent should update local state and trigger auto-save after 2s`() = runTest {
+        // Arrange
+        val initialBlock = createTestBlock("block-1", 0, BlockType.PARAGRAPH, "Initial")
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(listOf(initialBlock)))
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Update content
+        viewModel.updateBlockContent("block-1", "Updated content")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - State updated immediately
+        val state = viewModel.blocksState.value
+        assertEquals("Updated content", state[0].content)
+
+        // Assert - Auto-save NOT triggered yet (< 2s)
+        verify(contentRepository, never()).updateBlock(any())
+
+        // Act - Advance time by 2 seconds
+        testDispatcher.scheduler.advanceTimeBy(2000)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Auto-save triggered after debounce
+        verify(contentRepository, times(1)).updateBlock(argThat { content == "Updated content" })
+    }
+
+    @Test
+    fun `updateBlockContent multiple times should debounce and only save once`() = runTest {
+        // Arrange
+        val initialBlock = createTestBlock("block-1", 0, BlockType.PARAGRAPH, "Initial")
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(listOf(initialBlock)))
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Multiple rapid updates
+        viewModel.updateBlockContent("block-1", "Update 1")
+        testDispatcher.scheduler.advanceTimeBy(500) // 0.5s
+        viewModel.updateBlockContent("block-1", "Update 2")
+        testDispatcher.scheduler.advanceTimeBy(500) // 1s total
+        viewModel.updateBlockContent("block-1", "Final update")
+
+        // Advance past debounce period
+        testDispatcher.scheduler.advanceTimeBy(2000)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Only one save with final content
+        verify(contentRepository, times(1)).updateBlock(argThat { content == "Final update" })
+    }
+
+    @Test
+    fun `reorderBlocks should update sortOrder for all affected blocks`() = runTest {
+        // Arrange
+        val blocks = listOf(
+            createTestBlock("block-1", 0, BlockType.PARAGRAPH, "First"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second"),
+            createTestBlock("block-3", 2, BlockType.PARAGRAPH, "Third")
+        )
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(blocks))
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Move block-3 to position 0 (before block-1)
+        viewModel.reorderBlocks("block-3", fromIndex = 2, toIndex = 0)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - State updated with new order
+        val state = viewModel.blocksState.value
+        assertEquals("Third", state[0].content)
+        assertEquals("First", state[1].content)
+        assertEquals("Second", state[2].content)
+
+        // Assert - Repository called to update sortOrder
+        verify(contentRepository, times(1)).reorderBlocks(eq(testPageId), any())
+    }
+
+    @Test
+    fun `insertBlock should add block at correct position with proper sortOrder`() = runTest {
+        // Arrange
+        val existingBlocks = listOf(
+            createTestBlock("block-1", 0, BlockType.HEADING_1, "Title"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Content")
+        )
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(existingBlocks))
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Insert new block at position 1 (between existing blocks)
+        val newBlock = createTestBlock("block-3", 1, BlockType.BULLET_LIST, "New item")
+        viewModel.insertBlock(newBlock, atIndex = 1)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Block inserted at correct position
+        val state = viewModel.blocksState.value
+        assertEquals(3, state.size)
+        assertEquals("Title", state[0].content)
+        assertEquals("New item", state[1].content)
+        assertEquals("Content", state[2].content)
+
+        // Assert - Repository called to insert
+        verify(contentRepository, times(1)).createBlock(argThat {
+            id == "block-3" && sortOrder == 1
+        })
+    }
+
+    @Test
+    fun `deleteBlock should remove block from state and repository`() = runTest {
+        // Arrange
+        val blocks = listOf(
+            createTestBlock("block-1", 0, BlockType.PARAGRAPH, "First"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second"),
+            createTestBlock("block-3", 2, BlockType.PARAGRAPH, "Third")
+        )
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(blocks))
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Delete middle block
+        viewModel.deleteBlock("block-2")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Block removed from state
+        val state = viewModel.blocksState.value
+        assertEquals(2, state.size)
+        assertEquals("First", state[0].content)
+        assertEquals("Third", state[1].content)
+
+        // Assert - Repository called to delete
+        verify(contentRepository, times(1)).deleteBlock("block-2")
+    }
+
+    @Test
+    fun `loadPage should fetch page details from repository`() = runTest {
+        // Arrange
+        val mockPage = PageEntity(
+            id = testPageId,
+            workspaceId = testWorkspaceId,
+            spaceId = "space-1",
+            projectId = null,
+            parentPageId = null,
+            title = "Test Page",
+            icon = "📄",
+            coverImageUrl = "https://example.com/cover.jpg",
+            nestingLevel = 1,
+            isFavorite = false,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = SyncStatus.SYNCED
+        )
+        `when`(contentRepository.getPageById(testPageId)).thenReturn(flowOf(mockPage))
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(emptyList()))
+
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+
+        // Act
+        viewModel.loadPage()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        val pageState = viewModel.pageState.value
+        assertNotNull(pageState)
+        assertEquals("Test Page", pageState?.title)
+        assertEquals("📄", pageState?.icon)
+        assertEquals("https://example.com/cover.jpg", pageState?.coverImageUrl)
+        verify(contentRepository, times(1)).getPageById(testPageId)
+    }
+
+    @Test
+    fun `selectedBlock should track which block is being edited`() = runTest {
+        // Arrange
+        val blocks = listOf(
+            createTestBlock("block-1", 0, BlockType.PARAGRAPH, "First"),
+            createTestBlock("block-2", 1, BlockType.PARAGRAPH, "Second")
+        )
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(blocks))
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Select block for editing
+        viewModel.selectBlock("block-2")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        assertEquals("block-2", viewModel.selectedBlockId.value)
+
+        // Act - Deselect
+        viewModel.deselectBlock()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert
+        assertEquals(null, viewModel.selectedBlockId.value)
+    }
+
+    @Test
+    fun `auto-save should update syncStatus to PENDING_SYNC`() = runTest {
+        // Arrange
+        val initialBlock = createTestBlock("block-1", 0, BlockType.PARAGRAPH, "Initial")
+        `when`(contentRepository.getBlocksByPage(testPageId)).thenReturn(flowOf(listOf(initialBlock)))
+        viewModel = PageContentViewModel(contentRepository, testPageId)
+        viewModel.loadBlocks()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Act - Update content and trigger auto-save
+        viewModel.updateBlockContent("block-1", "Updated")
+        testDispatcher.scheduler.advanceTimeBy(2000)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Assert - Block saved with updated syncStatus
+        verify(contentRepository, times(1)).updateBlock(argThat {
+            id == "block-1" && content == "Updated"
+        })
+    }
+
+    // Helper function to create test blocks
+    private fun createTestBlock(
+        id: String,
+        sortOrder: Int,
+        type: BlockType,
+        content: String
+    ): BlockEntity {
+        return BlockEntity(
+            id = id,
+            pageId = testPageId,
+            type = type,
+            content = content,
+            sortOrder = sortOrder,
+            formatting = null,
+            metadata = null,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+}

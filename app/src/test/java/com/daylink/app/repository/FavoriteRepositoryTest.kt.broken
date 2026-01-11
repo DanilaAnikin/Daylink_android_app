@@ -1,0 +1,162 @@
+package com.daylink.app.repository
+
+import com.daylink.app.data.local.dao.FavoriteDao
+import com.daylink.app.data.local.entities.FavoriteEntity
+import com.daylink.app.data.local.enums.FavoriteTargetType
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runTest
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mock
+import org.mockito.Mockito.*
+import org.mockito.MockitoAnnotations
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+
+/**
+ * FavoriteRepositoryTest - Unit tests for FavoriteRepository
+ *
+ * Tests:
+ * - Add favorite with unique constraint validation
+ * - Enforce max 50 favorites per workspace
+ * - Remove favorite
+ * - Get favorites sorted by sortOrder
+ *
+ * Part of Feature 020: Phase 4 - User Story 2 (Search and Quick Access)
+ * Task: T049
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class FavoriteRepositoryTest {
+
+    @Mock
+    private lateinit var favoriteDao: FavoriteDao
+
+    private lateinit var repository: FavoriteRepository
+
+    @Before
+    fun setup() {
+        MockitoAnnotations.openMocks(this)
+        repository = FavoriteRepository(favoriteDao)
+    }
+
+    @Test
+    fun `addFavorite creates new favorite`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val targetType = FavoriteTargetType.PAGE
+        val targetId = "page-456"
+
+        `when`(favoriteDao.countByWorkspace(workspaceId)).thenReturn(10)
+        `when`(favoriteDao.findByTarget(workspaceId, targetType.name, targetId))
+            .thenReturn(null)
+
+        // Act
+        repository.addFavorite(workspaceId, targetType, targetId)
+
+        // Assert
+        verify(favoriteDao).insert(argThat {
+            it.workspaceId == workspaceId &&
+            it.targetType == targetType &&
+            it.targetId == targetId
+        })
+    }
+
+    @Test
+    fun `addFavorite enforces maximum 50 favorites`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+
+        `when`(favoriteDao.countByWorkspace(workspaceId)).thenReturn(50)
+
+        // Act & Assert
+        assertFailsWith<IllegalStateException> {
+            repository.addFavorite(workspaceId, FavoriteTargetType.PAGE, "page-new")
+        }
+    }
+
+    @Test
+    fun `addFavorite enforces unique constraint`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val targetType = FavoriteTargetType.PAGE
+        val targetId = "page-456"
+        val existingFavorite = FavoriteEntity(
+            id = 1,
+            workspaceId = workspaceId,
+            targetType = targetType,
+            targetId = targetId,
+            sortOrder = 0,
+            addedAt = System.currentTimeMillis()
+        )
+
+        `when`(favoriteDao.countByWorkspace(workspaceId)).thenReturn(10)
+        `when`(favoriteDao.findByTarget(workspaceId, targetType.name, targetId))
+            .thenReturn(existingFavorite)
+
+        // Act & Assert
+        assertFailsWith<IllegalStateException> {
+            repository.addFavorite(workspaceId, targetType, targetId)
+        }
+    }
+
+    @Test
+    fun `removeFavorite deletes existing favorite`() = runTest {
+        // Arrange
+        val favoriteId = 123
+
+        // Act
+        repository.removeFavorite(favoriteId)
+
+        // Assert
+        verify(favoriteDao).deleteById(favoriteId)
+    }
+
+    @Test
+    fun `getFavorites returns sorted favorites`() = runTest {
+        // Arrange
+        val workspaceId = "ws-123"
+        val favorites = listOf(
+            FavoriteEntity(
+                id = 1,
+                workspaceId = workspaceId,
+                targetType = FavoriteTargetType.PAGE,
+                targetId = "page-1",
+                sortOrder = 0,
+                addedAt = System.currentTimeMillis()
+            ),
+            FavoriteEntity(
+                id = 2,
+                workspaceId = workspaceId,
+                targetType = FavoriteTargetType.PAGE,
+                targetId = "page-2",
+                sortOrder = 1,
+                addedAt = System.currentTimeMillis()
+            )
+        )
+
+        `when`(favoriteDao.getFavorites(workspaceId)).thenReturn(flowOf(favorites))
+
+        // Act
+        val result = repository.getFavorites(workspaceId).first()
+
+        // Assert
+        assertEquals(favorites, result)
+    }
+
+    @Test
+    fun `reorderFavorites updates sort order`() = runTest {
+        // Arrange
+        val favoriteIds = listOf(5, 2, 8, 1)
+
+        // Act
+        repository.reorderFavorites(favoriteIds)
+
+        // Assert
+        verify(favoriteDao).updateSortOrder(5, 0)
+        verify(favoriteDao).updateSortOrder(2, 1)
+        verify(favoriteDao).updateSortOrder(8, 2)
+        verify(favoriteDao).updateSortOrder(1, 3)
+    }
+}

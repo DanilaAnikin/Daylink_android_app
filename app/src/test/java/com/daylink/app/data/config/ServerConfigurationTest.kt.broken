@@ -1,0 +1,363 @@
+package com.daylink.app.data.config
+
+import com.daylink.app.data.config.ServerConfiguration
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Test class for ServerConfiguration data class
+ *
+ * Tests ServerConfiguration methods and default values.
+ * These tests MUST FAIL until ServerConfiguration is implemented (TDD approach).
+ *
+ * Test Cases:
+ * 1. testDefaultValues_areCorrect()
+ * 2. testWithUrls_createsNewInstance()
+ * 3. testMarkValidated_updatesTimestamp()
+ * 4. testCopy_preservesOtherFields()
+ */
+class ServerConfigurationTest {
+
+    /**
+     * Test Case 1: Default values are correct
+     */
+    @Test
+    fun testDefaultValues_areCorrect() {
+        // When: Create configuration with defaults
+        val config = ServerConfiguration()
+
+        // Then: Should have correct default values
+        assertEquals(
+            "Default backend URL should be server IP",
+            "http://185.120.71.223:8000",
+            config.backendUrl
+        )
+        assertEquals(
+            "Default frontend URL should be server IP",
+            "http://185.120.71.223:3000",
+            config.frontendUrl
+        )
+        assertEquals(
+            "Default protocol should be HTTP",
+            ServerConfiguration.Protocol.HTTP,
+            config.protocol
+        )
+        assertNull(
+            "Default lastValidated should be null",
+            config.lastValidated
+        )
+    }
+
+    /**
+     * Test Case 2: withUrls creates new instance with updated URLs
+     */
+    @Test
+    fun testWithUrls_createsNewInstance() {
+        // Given: Original configuration
+        val originalTimestamp = System.currentTimeMillis()
+        val originalConfig = ServerConfiguration(
+            backendUrl = "http://old-backend.com:8000",
+            frontendUrl = "http://old-frontend.com:3000",
+            protocol = ServerConfiguration.Protocol.HTTPS,
+            lastValidated = originalTimestamp
+        )
+
+        // When: Create new config with updated URLs
+        val newConfig = originalConfig.withUrls(
+            newBackendUrl = "http://new-backend.com:8000",
+            newFrontendUrl = "http://new-frontend.com:3000"
+        )
+
+        // Then: Should have new URLs
+        assertEquals(
+            "Backend URL should be updated",
+            "http://new-backend.com:8000",
+            newConfig.backendUrl
+        )
+        assertEquals(
+            "Frontend URL should be updated",
+            "http://new-frontend.com:3000",
+            newConfig.frontendUrl
+        )
+
+        // And: Should preserve other fields
+        assertEquals(
+            "Protocol should be preserved",
+            originalConfig.protocol,
+            newConfig.protocol
+        )
+        assertEquals(
+            "Last validated should be preserved",
+            originalConfig.lastValidated,
+            newConfig.lastValidated
+        )
+
+        // And: Should be a new instance
+        assertNotSame(
+            "Should create new instance",
+            originalConfig,
+            newConfig
+        )
+    }
+
+    /**
+     * Test Case 3: markValidated updates timestamp
+     */
+    @Test
+    fun testMarkValidated_updatesTimestamp() {
+        // Given: Configuration without validation timestamp
+        val config = ServerConfiguration(
+            backendUrl = "http://example.com:8000",
+            frontendUrl = "http://example.com:3000",
+            lastValidated = null
+        )
+
+        // When: Mark as validated
+        val beforeMark = System.currentTimeMillis()
+        val validatedConfig = config.markValidated()
+        val afterMark = System.currentTimeMillis()
+
+        // Then: Should have timestamp
+        assertNotNull(
+            "Last validated should not be null",
+            validatedConfig.lastValidated
+        )
+
+        // And: Timestamp should be recent
+        assertTrue(
+            "Timestamp should be >= beforeMark",
+            validatedConfig.lastValidated!! >= beforeMark
+        )
+        assertTrue(
+            "Timestamp should be <= afterMark",
+            validatedConfig.lastValidated!! <= afterMark
+        )
+
+        // And: Should preserve other fields
+        assertEquals(
+            "Backend URL should be preserved",
+            config.backendUrl,
+            validatedConfig.backendUrl
+        )
+        assertEquals(
+            "Frontend URL should be preserved",
+            config.frontendUrl,
+            validatedConfig.frontendUrl
+        )
+    }
+
+    /**
+     * Test Case 4: copy preserves other fields
+     */
+    @Test
+    fun testCopy_preservesOtherFields() {
+        // Given: Original configuration
+        val originalConfig = ServerConfiguration(
+            backendUrl = "http://original.com:8000",
+            frontendUrl = "http://original.com:3000",
+            protocol = ServerConfiguration.Protocol.HTTPS,
+            lastValidated = 1234567890L
+        )
+
+        // When: Copy with modified backend URL
+        val copiedConfig = originalConfig.copy(
+            backendUrl = "http://modified.com:8000"
+        )
+
+        // Then: Backend URL should be modified
+        assertEquals(
+            "Backend URL should be modified",
+            "http://modified.com:8000",
+            copiedConfig.backendUrl
+        )
+
+        // And: Other fields should be preserved
+        assertEquals(
+            "Frontend URL should be preserved",
+            originalConfig.frontendUrl,
+            copiedConfig.frontendUrl
+        )
+        assertEquals(
+            "Protocol should be preserved",
+            originalConfig.protocol,
+            copiedConfig.protocol
+        )
+        assertEquals(
+            "Last validated should be preserved",
+            originalConfig.lastValidated,
+            copiedConfig.lastValidated
+        )
+    }
+
+    /**
+     * Test Case 5 (Additional): Protocol enum values
+     */
+    @Test
+    fun testProtocol_hasCorrectValues() {
+        // Given: Protocol enum
+        val protocols = ServerConfiguration.Protocol.values()
+
+        // Then: Should have HTTP and HTTPS
+        assertTrue(
+            "Should have HTTP protocol",
+            protocols.contains(ServerConfiguration.Protocol.HTTP)
+        )
+        assertTrue(
+            "Should have HTTPS protocol",
+            protocols.contains(ServerConfiguration.Protocol.HTTPS)
+        )
+        assertEquals(
+            "Should have exactly 2 protocols",
+            2,
+            protocols.size
+        )
+    }
+
+    /**
+     * Test Case 6 (Additional): Companion object defaults
+     */
+    @Test
+    fun testCompanionObject_hasCorrectDefaults() {
+        // Then: Companion object should have default URLs
+        assertEquals(
+            "Default backend URL constant should be correct",
+            "http://185.120.71.223:8000",
+            ServerConfiguration.DEFAULT_BACKEND_URL
+        )
+        assertEquals(
+            "Default frontend URL constant should be correct",
+            "http://185.120.71.223:3000",
+            ServerConfiguration.DEFAULT_FRONTEND_URL
+        )
+    }
+
+    /**
+     * Test Case 7 (Additional): Equals and hashCode
+     */
+    @Test
+    fun testEquals_andHashCode() {
+        // Given: Two configurations with same values
+        val config1 = ServerConfiguration(
+            backendUrl = "http://example.com:8000",
+            frontendUrl = "http://example.com:3000",
+            protocol = ServerConfiguration.Protocol.HTTP,
+            lastValidated = 1000L
+        )
+        val config2 = ServerConfiguration(
+            backendUrl = "http://example.com:8000",
+            frontendUrl = "http://example.com:3000",
+            protocol = ServerConfiguration.Protocol.HTTP,
+            lastValidated = 1000L
+        )
+
+        // Then: Should be equal
+        assertEquals("Configurations should be equal", config1, config2)
+        assertEquals(
+            "Hash codes should be equal",
+            config1.hashCode(),
+            config2.hashCode()
+        )
+    }
+
+    /**
+     * Test Case 8 (Additional): withUrls with same URLs
+     */
+    @Test
+    fun testWithUrls_sameUrls() {
+        // Given: Configuration
+        val config = ServerConfiguration(
+            backendUrl = "http://example.com:8000",
+            frontendUrl = "http://example.com:3000"
+        )
+
+        // When: Call withUrls with same URLs
+        val newConfig = config.withUrls(
+            newBackendUrl = config.backendUrl,
+            newFrontendUrl = config.frontendUrl
+        )
+
+        // Then: Should create new instance with same values
+        assertEquals("Backend URL should be same", config.backendUrl, newConfig.backendUrl)
+        assertEquals("Frontend URL should be same", config.frontendUrl, newConfig.frontendUrl)
+        assertNotSame("Should still be different instance", config, newConfig)
+    }
+
+    /**
+     * Test Case 9 (Additional): markValidated multiple times
+     */
+    @Test
+    fun testMarkValidated_multipleTimes() {
+        // Given: Configuration
+        val config = ServerConfiguration()
+
+        // When: Mark validated multiple times
+        val validated1 = config.markValidated()
+        Thread.sleep(10) // Small delay to ensure different timestamp
+        val validated2 = validated1.markValidated()
+
+        // Then: Second timestamp should be later
+        assertTrue(
+            "Second validation timestamp should be >= first",
+            validated2.lastValidated!! >= validated1.lastValidated!!
+        )
+    }
+
+    /**
+     * Test Case 10 (Additional): Data class toString
+     */
+    @Test
+    fun testToString_containsAllFields() {
+        // Given: Configuration
+        val config = ServerConfiguration(
+            backendUrl = "http://test.com:8000",
+            frontendUrl = "http://test.com:3000",
+            protocol = ServerConfiguration.Protocol.HTTPS,
+            lastValidated = 123456L
+        )
+
+        // When: Convert to string
+        val stringRepresentation = config.toString()
+
+        // Then: Should contain all field values
+        assertTrue(
+            "toString should contain backend URL",
+            stringRepresentation.contains("http://test.com:8000")
+        )
+        assertTrue(
+            "toString should contain frontend URL",
+            stringRepresentation.contains("http://test.com:3000")
+        )
+        assertTrue(
+            "toString should contain protocol",
+            stringRepresentation.contains("HTTPS")
+        )
+    }
+
+    /**
+     * Test Case 11 (Additional): Create configuration with HTTPS protocol
+     */
+    @Test
+    fun testCreateConfiguration_withHttpsProtocol() {
+        // When: Create configuration with HTTPS
+        val config = ServerConfiguration(
+            backendUrl = "https://secure.example.com:443",
+            frontendUrl = "https://secure.example.com",
+            protocol = ServerConfiguration.Protocol.HTTPS
+        )
+
+        // Then: Should have HTTPS protocol
+        assertEquals(
+            "Protocol should be HTTPS",
+            ServerConfiguration.Protocol.HTTPS,
+            config.protocol
+        )
+        assertTrue(
+            "Backend URL should use https",
+            config.backendUrl.startsWith("https://")
+        )
+        assertTrue(
+            "Frontend URL should use https",
+            config.frontendUrl.startsWith("https://")
+        )
+    }
+}

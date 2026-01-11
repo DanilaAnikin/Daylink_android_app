@@ -1,0 +1,132 @@
+package com.daylink.app.auth
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.Base64
+
+/**
+ * Integration test for JWT token extraction (T012)
+ *
+ * Tests extracting current user ID from JWT token claims
+ * Expected: This test MUST FAIL initially (JWT extraction logic not implemented)
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class JwtTokenExtractionTest {
+
+    @Test
+    fun `extractUserIdFromToken should parse valid JWT token and return user ID`() {
+        // Given: Valid JWT token with user_id claim
+        // JWT structure: header.payload.signature
+        // Payload: {"sub": "1", "user_id": 42, "email": "user@daylink.com"}
+        val payload = """{"sub":"1","user_id":42,"email":"user@daylink.com"}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())
+        val mockJwtToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.$encodedPayload.signature"
+
+        // When: Extract user ID
+        val userId = JwtTokenExtractor.extractUserIdFromToken(mockJwtToken)
+
+        // Then: Should return correct user ID
+        assertEquals(42, userId)
+    }
+
+    @Test
+    fun `extractUserIdFromToken should handle token with exp claim`() {
+        val payload = """{"sub":"1","user_id":123,"email":"test@test.com","exp":${System.currentTimeMillis() / 1000 + 3600}}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())
+        val mockJwtToken = "header.$encodedPayload.signature"
+
+        val userId = JwtTokenExtractor.extractUserIdFromToken(mockJwtToken)
+
+        assertEquals(123, userId)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `extractUserIdFromToken should throw exception for expired token`() {
+        // Expired token (exp in the past)
+        val pastTimestamp = System.currentTimeMillis() / 1000 - 3600 // 1 hour ago
+        val payload = """{"sub":"1","user_id":42,"email":"user@daylink.com","exp":$pastTimestamp}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())
+        val expiredToken = "header.$encodedPayload.signature"
+
+        // Should throw exception
+        JwtTokenExtractor.extractUserIdFromToken(expiredToken)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `extractUserIdFromToken should throw exception for invalid format`() {
+        // Invalid JWT format (not enough parts)
+        val invalidToken = "invalid.token"
+
+        JwtTokenExtractor.extractUserIdFromToken(invalidToken)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `extractUserIdFromToken should throw exception when user_id claim is missing`() {
+        // Valid JWT but missing user_id claim and non-integer sub
+        val payload = """{"sub":"non-integer","email":"user@daylink.com"}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())
+        val tokenWithoutUserId = "header.$encodedPayload.signature"
+
+        JwtTokenExtractor.extractUserIdFromToken(tokenWithoutUserId)
+    }
+
+    @Test
+    fun `extractUserIdFromToken should cache decoded user ID for performance`() {
+        val payload = """{"sub":"1","user_id":999,"email":"cache@test.com"}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())
+        val token = "header.$encodedPayload.signature"
+
+        // First call: decode and cache
+        val userId1 = JwtTokenExtractor.extractUserIdFromToken(token)
+
+        // Second call: should use cached value (faster)
+        val userId2 = JwtTokenExtractor.extractUserIdFromToken(token)
+
+        assertEquals(userId1, userId2)
+        assertEquals(999, userId1)
+    }
+
+    @Test
+    fun `extractUserIdFromToken should handle different user ID data types`() {
+        // Some backends might send user_id as string
+        val payloadWithStringId = """{"sub":"1","user_id":"777","email":"string@test.com"}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(payloadWithStringId.toByteArray())
+        val token = "header.$encodedPayload.signature"
+
+        val userId = JwtTokenExtractor.extractUserIdFromToken(token)
+
+        assertEquals(777, userId)
+    }
+
+    @Test
+    fun `extractUserIdFromToken should validate token signature structure`() {
+        // Valid structure (3 parts) but dummy signature
+        val payload = """{"sub":"1","user_id":123,"email":"test@test.com"}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())
+        val token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.$encodedPayload.dummySignature"
+
+        // Should not validate signature (signature validation is server's responsibility)
+        // But should successfully decode payload
+        val userId = JwtTokenExtractor.extractUserIdFromToken(token)
+
+        assertEquals(123, userId)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `extractUserIdFromToken should throw exception for empty token`() {
+        JwtTokenExtractor.extractUserIdFromToken("")
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `extractUserIdFromToken should throw exception for malformed JSON in payload`() {
+        val malformedPayload = """{"sub":"1","user_id":42,invalid}"""
+        val encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(malformedPayload.toByteArray())
+        val token = "header.$encodedPayload.signature"
+
+        JwtTokenExtractor.extractUserIdFromToken(token)
+    }
+}

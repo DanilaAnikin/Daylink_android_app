@@ -1,0 +1,331 @@
+package com.daylink.app.data.config
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import com.daylink.app.data.config.ServerConfiguration
+import com.daylink.app.data.config.ServerConfigDataSource
+import io.mockk.*
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * Test class for ServerConfigDataSource
+ *
+ * Tests SharedPreferences CRUD operations for server configuration storage.
+ * These tests MUST FAIL until ServerConfigDataSource is implemented (TDD approach).
+ *
+ * Test Cases:
+ * 1. testGetConfiguration_returnsDefaultWhenNoSaved()
+ * 2. testSaveConfiguration_persistsToSharedPreferences()
+ * 3. testSaveConfiguration_returnsTrue onSuccess()
+ * 4. testObserveConfiguration_emitsOnChange()
+ * 5. testGetConfiguration_decryptsFromEncryptedSharedPrefs()
+ */
+@ExperimentalCoroutinesApi
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class ServerConfigDataSourceTest {
+
+    private lateinit var context: Context
+    private lateinit var dataSource: ServerConfigDataSource
+    private lateinit var sharedPreferences: SharedPreferences
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+
+        // Clear any existing preferences
+        context.getSharedPreferences("server_config_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+
+        // Initialize data source (this will FAIL until ServerConfigDataSource is implemented)
+        dataSource = ServerConfigDataSource(context)
+
+        sharedPreferences = context.getSharedPreferences("server_config_prefs", Context.MODE_PRIVATE)
+    }
+
+    @After
+    fun tearDown() {
+        // Clean up
+        sharedPreferences.edit().clear().commit()
+    }
+
+    /**
+     * Test Case 1: Get configuration returns default when no saved configuration
+     *
+     * Expected: When no configuration is saved, getConfiguration() should return
+     * default ServerConfiguration with default URLs.
+     */
+    @Test
+    fun testGetConfiguration_returnsDefaultWhenNoSaved() {
+        // Given: No saved configuration (clean state)
+
+        // When: Get configuration
+        val config = dataSource.getConfiguration()
+
+        // Then: Should return default configuration
+        assertNotNull("Configuration should not be null", config)
+        assertEquals(
+            "Backend URL should be default",
+            "http://185.120.71.223:8000",
+            config.backendUrl
+        )
+        assertEquals(
+            "Frontend URL should be default",
+            "http://185.120.71.223:3000",
+            config.frontendUrl
+        )
+        assertEquals(
+            "Protocol should be HTTP by default",
+            ServerConfiguration.Protocol.HTTP,
+            config.protocol
+        )
+        assertNull(
+            "Last validated should be null initially",
+            config.lastValidated
+        )
+    }
+
+    /**
+     * Test Case 2: Save configuration persists to SharedPreferences
+     *
+     * Expected: When saveConfiguration() is called, the configuration should be
+     * persisted to SharedPreferences and retrievable with getConfiguration().
+     */
+    @Test
+    fun testSaveConfiguration_persistsToSharedPreferences() {
+        // Given: A custom configuration
+        val customConfig = ServerConfiguration(
+            backendUrl = "http://192.168.1.100:8000",
+            frontendUrl = "http://192.168.1.100:3000",
+            protocol = ServerConfiguration.Protocol.HTTP,
+            lastValidated = System.currentTimeMillis()
+        )
+
+        // When: Save configuration
+        val saveResult = dataSource.saveConfiguration(customConfig)
+
+        // Then: Should save successfully
+        assertTrue("Save should return true", saveResult)
+
+        // And: Should be retrievable
+        val retrievedConfig = dataSource.getConfiguration()
+        assertEquals(
+            "Backend URL should match saved value",
+            customConfig.backendUrl,
+            retrievedConfig.backendUrl
+        )
+        assertEquals(
+            "Frontend URL should match saved value",
+            customConfig.frontendUrl,
+            retrievedConfig.frontendUrl
+        )
+        assertEquals(
+            "Protocol should match saved value",
+            customConfig.protocol,
+            retrievedConfig.protocol
+        )
+        assertEquals(
+            "Last validated should match saved value",
+            customConfig.lastValidated,
+            retrievedConfig.lastValidated
+        )
+
+        // And: Should be persisted in SharedPreferences
+        assertTrue(
+            "Backend URL key should exist in SharedPreferences",
+            sharedPreferences.contains("pref_backend_url")
+        )
+        assertTrue(
+            "Frontend URL key should exist in SharedPreferences",
+            sharedPreferences.contains("pref_frontend_url")
+        )
+    }
+
+    /**
+     * Test Case 3: Save configuration returns true on success
+     *
+     * Expected: saveConfiguration() should return true when save operation succeeds.
+     */
+    @Test
+    fun testSaveConfiguration_returnsTrueOnSuccess() {
+        // Given: A valid configuration
+        val config = ServerConfiguration(
+            backendUrl = "http://example.com:8000",
+            frontendUrl = "http://example.com:3000"
+        )
+
+        // When: Save configuration
+        val result = dataSource.saveConfiguration(config)
+
+        // Then: Should return true
+        assertTrue("Save should return true on success", result)
+    }
+
+    /**
+     * Test Case 4: Observe configuration emits on change
+     *
+     * Expected: observeConfiguration() should emit new configuration when
+     * saveConfiguration() is called.
+     */
+    @Test
+    fun testObserveConfiguration_emitsOnChange() = runTest {
+        // Given: Initial configuration
+        val initialConfig = ServerConfiguration(
+            backendUrl = "http://initial.com:8000",
+            frontendUrl = "http://initial.com:3000"
+        )
+        dataSource.saveConfiguration(initialConfig)
+
+        // When: Observe configuration
+        val flow = dataSource.observeConfiguration()
+
+        // Then: Should emit initial value
+        val emittedConfig = flow.first()
+        assertEquals(
+            "Emitted backend URL should match initial",
+            initialConfig.backendUrl,
+            emittedConfig.backendUrl
+        )
+
+        // Note: Testing flow emissions on change requires more complex setup
+        // This basic test verifies that observeConfiguration() returns a Flow
+        // that emits the current configuration
+    }
+
+    /**
+     * Test Case 5: Get configuration decrypts from EncryptedSharedPreferences
+     *
+     * Expected: Configuration should be stored in EncryptedSharedPreferences
+     * and decrypted when retrieved.
+     *
+     * Note: This test verifies encryption is used. The actual encryption/decryption
+     * is handled by Android's EncryptedSharedPreferences library.
+     */
+    @Test
+    fun testGetConfiguration_decryptsFromEncryptedSharedPrefs() {
+        // Given: A configuration with sensitive data
+        val sensitiveConfig = ServerConfiguration(
+            backendUrl = "http://sensitive-server.internal:8000",
+            frontendUrl = "http://sensitive-frontend.internal:3000"
+        )
+
+        // When: Save configuration
+        dataSource.saveConfiguration(sensitiveConfig)
+
+        // Then: Should be retrievable
+        val retrievedConfig = dataSource.getConfiguration()
+        assertEquals(
+            "Backend URL should be decrypted correctly",
+            sensitiveConfig.backendUrl,
+            retrievedConfig.backendUrl
+        )
+
+        // And: Verify EncryptedSharedPreferences is being used
+        // (This is verified by checking that the data source uses the correct preferences file)
+        val prefs = context.getSharedPreferences("server_config_prefs", Context.MODE_PRIVATE)
+        assertTrue(
+            "SharedPreferences should contain configuration data",
+            prefs.contains("pref_backend_url")
+        )
+    }
+
+    /**
+     * Test Case 6 (Additional): Save configuration with HTTPS protocol
+     */
+    @Test
+    fun testSaveConfiguration_withHttpsProtocol() {
+        // Given: Configuration with HTTPS
+        val httpsConfig = ServerConfiguration(
+            backendUrl = "https://secure.example.com:443",
+            frontendUrl = "https://secure.example.com",
+            protocol = ServerConfiguration.Protocol.HTTPS
+        )
+
+        // When: Save configuration
+        val result = dataSource.saveConfiguration(httpsConfig)
+
+        // Then: Should save successfully
+        assertTrue("HTTPS configuration should save", result)
+
+        // And: Protocol should be persisted
+        val retrieved = dataSource.getConfiguration()
+        assertEquals(
+            "Protocol should be HTTPS",
+            ServerConfiguration.Protocol.HTTPS,
+            retrieved.protocol
+        )
+    }
+
+    /**
+     * Test Case 7 (Additional): Multiple save operations should update configuration
+     */
+    @Test
+    fun testSaveConfiguration_multipleUpdates() {
+        // Given: First configuration
+        val config1 = ServerConfiguration(
+            backendUrl = "http://server1.com:8000",
+            frontendUrl = "http://server1.com:3000"
+        )
+        dataSource.saveConfiguration(config1)
+
+        // When: Save different configuration
+        val config2 = ServerConfiguration(
+            backendUrl = "http://server2.com:8000",
+            frontendUrl = "http://server2.com:3000"
+        )
+        dataSource.saveConfiguration(config2)
+
+        // Then: Should retrieve latest configuration
+        val retrieved = dataSource.getConfiguration()
+        assertEquals(
+            "Backend URL should be from second configuration",
+            config2.backendUrl,
+            retrieved.backendUrl
+        )
+        assertEquals(
+            "Frontend URL should be from second configuration",
+            config2.frontendUrl,
+            retrieved.frontendUrl
+        )
+    }
+
+    /**
+     * Test Case 8 (Additional): Verify thread safety of read operations
+     */
+    @Test
+    fun testGetConfiguration_threadSafe() {
+        // Given: Saved configuration
+        val config = ServerConfiguration(
+            backendUrl = "http://test.com:8000",
+            frontendUrl = "http://test.com:3000"
+        )
+        dataSource.saveConfiguration(config)
+
+        // When: Multiple reads (simulating concurrent access)
+        val results = List(10) {
+            dataSource.getConfiguration()
+        }
+
+        // Then: All reads should return same configuration
+        results.forEach { retrieved ->
+            assertEquals(
+                "All reads should return same backend URL",
+                config.backendUrl,
+                retrieved.backendUrl
+            )
+        }
+    }
+}

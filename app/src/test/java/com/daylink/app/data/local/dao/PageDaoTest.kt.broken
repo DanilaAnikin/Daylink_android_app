@@ -1,0 +1,293 @@
+// test/data/local/dao/PageDaoTest.kt
+package com.daylink.app.data.local.dao
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daylink.app.data.AppDatabase
+import com.daylink.app.data.local.entities.PageEntity
+import com.daylink.app.data.local.entities.SpaceEntity
+import com.daylink.app.data.local.entities.WorkspaceEntity
+import com.daylink.app.data.local.enums.SyncStatus
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+
+/**
+ * Unit tests for PageDao
+ *
+ * ## Feature 020: Notion-Inspired UI Refactoring
+ * Tests page CRUD operations, search, filtering, and sync status management.
+ *
+ * ## Test Coverage
+ * - Get pages by workspace
+ * - Get pages by space
+ * - Search pages by title (LIKE operator)
+ * - Get favorite pages
+ * - Update sync status
+ * - Insert and retrieve page
+ * - Cascade delete when space deleted
+ *
+ * ## Test Environment
+ * - In-memory database (fast, no persistence)
+ * - Coroutines test scope
+ */
+@RunWith(AndroidJUnit4::class)
+class PageDaoTest {
+
+    private lateinit var database: AppDatabase
+    private lateinit var pageDao: PageDao
+    private lateinit var spaceDao: SpaceDao
+    private lateinit var workspaceDao: WorkspaceDao
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+
+        pageDao = database.pageDao()
+        spaceDao = database.spaceDao()
+        workspaceDao = database.workspaceDao()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun getByWorkspace() = runTest {
+        // Arrange: Create workspace with multiple pages
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+
+        val pages = listOf(
+            createTestPage(workspace.id, space.id, "page-1", "Page One"),
+            createTestPage(workspace.id, space.id, "page-2", "Page Two"),
+            createTestPage(workspace.id, space.id, "page-3", "Page Three")
+        )
+
+        pages.forEach { pageDao.insert(it) }
+
+        // Act: Get all pages in workspace
+        val retrieved = pageDao.getByWorkspace(workspace.id).first()
+
+        // Assert: Should return all 3 pages, ordered by updated_at DESC
+        assertEquals(3, retrieved.size)
+        assertEquals("page-3", retrieved[0].id)  // Most recently updated
+        assertEquals("page-2", retrieved[1].id)
+        assertEquals("page-1", retrieved[2].id)
+    }
+
+    @Test
+    fun getBySpace() = runTest {
+        // Arrange: Create two spaces with different pages
+        val workspace = createTestWorkspace()
+        val space1 = createTestSpace(workspace.id, "space-1", "Space 1")
+        val space2 = createTestSpace(workspace.id, "space-2", "Space 2")
+
+        val pagesSpace1 = listOf(
+            createTestPage(workspace.id, space1.id, "page-1", "Page in Space 1"),
+            createTestPage(workspace.id, space1.id, "page-2", "Another in Space 1")
+        )
+
+        val pagesSpace2 = listOf(
+            createTestPage(workspace.id, space2.id, "page-3", "Page in Space 2")
+        )
+
+        (pagesSpace1 + pagesSpace2).forEach { pageDao.insert(it) }
+
+        // Act: Get pages from space1 only
+        val retrieved = pageDao.getBySpace(space1.id).first()
+
+        // Assert: Should only return space1 pages
+        assertEquals(2, retrieved.size)
+        assertEquals("page-2", retrieved[0].id)
+        assertEquals("page-1", retrieved[1].id)
+    }
+
+    @Test
+    fun searchPages() = runTest {
+        // Arrange: Create pages with different titles
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+
+        val pages = listOf(
+            createTestPage(workspace.id, space.id, "page-1", "Project Roadmap 2024"),
+            createTestPage(workspace.id, space.id, "page-2", "Meeting Notes"),
+            createTestPage(workspace.id, space.id, "page-3", "Project Requirements"),
+            createTestPage(workspace.id, space.id, "page-4", "Design Mockups")
+        )
+
+        pages.forEach { pageDao.insert(it) }
+
+        // Act: Search for "project" (case-insensitive)
+        val results = pageDao.searchPages(workspace.id, "project").first()
+
+        // Assert: Should return 2 pages with "Project" in title
+        assertEquals(2, results.size)
+        assert(results.any { it.title.contains("Roadmap", ignoreCase = true) })
+        assert(results.any { it.title.contains("Requirements", ignoreCase = true) })
+    }
+
+    @Test
+    fun searchPagesLimit50() = runTest {
+        // Arrange: Create 60 pages with matching search term
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+
+        val pages = (1..60).map { i ->
+            createTestPage(workspace.id, space.id, "page-$i", "Test Page $i")
+        }
+
+        pages.forEach { pageDao.insert(it) }
+
+        // Act: Search for "Test" (should match all 60 pages)
+        val results = pageDao.searchPages(workspace.id, "Test").first()
+
+        // Assert: Should only return 50 pages (LIMIT 50)
+        assertEquals(50, results.size)
+    }
+
+    @Test
+    fun getFavorites() = runTest {
+        // Arrange: Create pages with some marked as favorites
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+
+        val pages = listOf(
+            createTestPage(workspace.id, space.id, "page-1", "Page 1", isFavorite = true),
+            createTestPage(workspace.id, space.id, "page-2", "Page 2", isFavorite = false),
+            createTestPage(workspace.id, space.id, "page-3", "Page 3", isFavorite = true),
+            createTestPage(workspace.id, space.id, "page-4", "Page 4", isFavorite = false)
+        )
+
+        pages.forEach { pageDao.insert(it) }
+
+        // Act: Get only favorite pages
+        val favorites = pageDao.getFavorites(workspace.id).first()
+
+        // Assert: Should return 2 favorite pages
+        assertEquals(2, favorites.size)
+        assertEquals("page-3", favorites[0].id)
+        assertEquals("page-1", favorites[1].id)
+    }
+
+    @Test
+    fun updateSyncStatus() = runTest {
+        // Arrange: Create page with PENDING_SYNC status
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+        val page = createTestPage(
+            workspace.id,
+            space.id,
+            "page-1",
+            "Test Page",
+            syncStatus = SyncStatus.PENDING_SYNC
+        )
+
+        pageDao.insert(page)
+
+        // Act: Update sync status to SYNCED
+        pageDao.updateSyncStatus(page.id, SyncStatus.SYNCED)
+
+        val retrieved = pageDao.getById(page.id)
+
+        // Assert: Status should be updated
+        assertNotNull(retrieved)
+        assertEquals(SyncStatus.SYNCED, retrieved.syncStatus)
+    }
+
+    @Test
+    fun cascadeDeleteWhenSpaceDeleted() = runTest {
+        // Arrange: Create space with pages
+        val workspace = createTestWorkspace()
+        val space = createTestSpace(workspace.id)
+
+        val pages = listOf(
+            createTestPage(workspace.id, space.id, "page-1", "Page 1"),
+            createTestPage(workspace.id, space.id, "page-2", "Page 2")
+        )
+
+        pages.forEach { pageDao.insert(it) }
+
+        // Act: Delete space (should cascade to pages)
+        spaceDao.delete(space)
+
+        // Assert: Pages should be deleted
+        val retrievedPages = pageDao.getBySpace(space.id).first()
+        assertEquals(0, retrievedPages.size)
+    }
+
+    // Helper functions
+
+    private suspend fun createTestWorkspace(): WorkspaceEntity {
+        val workspace = WorkspaceEntity(
+            id = "workspace-1",
+            name = "Test Workspace",
+            icon = null,
+            coverImageUrl = null,
+            storageQuotaGb = 100.0,
+            ownerId = "user-1",
+            createdAt = System.currentTimeMillis(),
+            isArchived = false,
+            lastFetchedAt = null
+        )
+        workspaceDao.insert(workspace)
+        return workspace
+    }
+
+    private suspend fun createTestSpace(
+        workspaceId: String,
+        id: String = "space-1",
+        name: String = "Test Space"
+    ): SpaceEntity {
+        val space = SpaceEntity(
+            id = id,
+            workspaceId = workspaceId,
+            name = name,
+            icon = "📁",
+            sortOrder = 0,
+            isExpanded = true,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = SyncStatus.SYNCED
+        )
+        spaceDao.insert(space)
+        return space
+    }
+
+    private fun createTestPage(
+        workspaceId: String,
+        spaceId: String,
+        id: String,
+        title: String,
+        isFavorite: Boolean = false,
+        syncStatus: SyncStatus = SyncStatus.SYNCED
+    ): PageEntity {
+        return PageEntity(
+            id = id,
+            workspaceId = workspaceId,
+            spaceId = spaceId,
+            projectId = null,
+            parentPageId = null,
+            title = title,
+            icon = "📝",
+            coverImageUrl = null,
+            nestingLevel = 0,
+            isFavorite = isFavorite,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis(),
+            syncStatus = syncStatus,
+            encryptedContent = null
+        )
+    }
+}

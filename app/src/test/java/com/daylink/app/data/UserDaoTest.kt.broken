@@ -1,0 +1,251 @@
+package com.daylink.app.data
+
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class UserDaoTest {
+
+    private lateinit var database: AppDatabase
+    private lateinit var userDao: UserDao
+
+    @Before
+    fun setUp() {
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+        
+        userDao = database.userDao()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `insertUser and getUser works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        val retrievedUser = userDao.getUser()
+
+        assertEquals(user, retrievedUser)
+    }
+
+    @Test
+    fun `getUser returns null when no user exists`() = runTest {
+        val result = userDao.getUser()
+        
+        assertNull(result)
+    }
+
+    @Test
+    fun `updateUser works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = false,
+            rememberMe = false,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        
+        val updatedUser = user.copy(
+            username = "newtest",
+            isLoggedIn = true,
+            rememberMe = true
+        )
+        
+        userDao.updateUser(updatedUser)
+        val result = userDao.getUser()
+
+        assertEquals(updatedUser, result)
+    }
+
+    @Test
+    fun `updateUsername works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        userDao.updateUsername("newusername")
+        
+        val result = userDao.getUser()
+        
+        assertEquals("newusername", result?.username)
+    }
+
+    @Test
+    fun `updatePassword works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        userDao.updatePassword("newpassword")
+        
+        val result = userDao.getUser()
+        
+        assertEquals("newpassword", result?.password)
+    }
+
+    @Test
+    fun `updateLoginStatus works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        userDao.updateLoginStatus(false)
+        
+        val result = userDao.getUser()
+        
+        assertFalse(result?.isLoggedIn ?: true)
+    }
+
+    @Test
+    fun `updateRememberMe works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        userDao.updateRememberMe(false)
+        
+        val result = userDao.getUser()
+        
+        assertFalse(result?.rememberMe ?: true)
+    }
+
+    @Test
+    fun `updateAppVersion works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        userDao.updateAppVersion("2.0.0")
+        
+        val result = userDao.getUser()
+        
+        assertEquals("2.0.0", result?.appVersion)
+    }
+
+    @Test
+    fun `getUserFlow works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        // Initially should be null
+        val initialResult = userDao.getUserFlow().first()
+        assertNull(initialResult)
+
+        // Insert user
+        userDao.insertUser(user)
+        
+        // Should now return the user
+        val result = userDao.getUserFlow().first()
+        assertEquals(user, result)
+    }
+
+    @Test
+    fun `clearUsers works correctly`() = runTest {
+        val user = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        userDao.insertUser(user)
+        
+        // Verify user exists
+        assertNotNull(userDao.getUser())
+        
+        userDao.clearUsers()
+        
+        // Verify user is gone
+        assertNull(userDao.getUser())
+    }
+
+    @Test
+    fun `insertUser with onConflictReplace works correctly`() = runTest {
+        val user1 = User(
+            id = 1,
+            username = "test",
+            password = "test123",
+            isLoggedIn = true,
+            rememberMe = true,
+            appVersion = "1.0.0"
+        )
+
+        val user2 = User(
+            id = 1, // Same ID
+            username = "newtest",
+            password = "newpass",
+            isLoggedIn = false,
+            rememberMe = false,
+            appVersion = "2.0.0"
+        )
+
+        userDao.insertUser(user1)
+        userDao.insertUser(user2) // Should replace user1
+        
+        val result = userDao.getUser()
+        
+        assertEquals(user2, result)
+    }
+}

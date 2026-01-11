@@ -1,0 +1,5 @@
+<!-- app/src/main/res/values/strings.xml -->
+<resources>
+  <string name="app_name">Daylink</string>
+  <string name="permission_mic_rationale">We use your microphone to capture your voice for the assistant.</string>
+</resources>

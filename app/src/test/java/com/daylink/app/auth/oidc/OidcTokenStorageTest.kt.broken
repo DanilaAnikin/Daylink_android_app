@@ -1,0 +1,263 @@
+package com.daylink.app.auth.oidc
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import io.mockk.*
+import net.openid.appauth.AuthState
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Unit tests for OidcTokenStorage
+ *
+ * Tests secure token storage functionality using EncryptedSharedPreferences.
+ * Uses Robolectric for Android framework dependencies.
+ *
+ * Coverage:
+ * - Save/load AuthState
+ * - Clear tokens
+ * - Save/load OIDC configuration
+ * - Configuration cache TTL (24 hours)
+ * - Authentication check
+ *
+ * Feature: 029-android-oidc-authentication
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class OidcTokenStorageTest {
+
+    private lateinit var context: Context
+    private lateinit var tokenStorage: OidcTokenStorage
+
+    @Before
+    fun setup() {
+        context = RuntimeEnvironment.getApplication()
+        tokenStorage = OidcTokenStorage(context)
+    }
+
+    @After
+    fun tearDown() {
+        // Clear all tokens after each test
+        tokenStorage.clearTokens()
+    }
+
+    /**
+     * Test: saveAuthState and loadAuthState
+     *
+     * Verifies that AuthState can be saved and loaded successfully
+     */
+    @Test
+    fun `saveAuthState and loadAuthState should work correctly`() {
+        // Create mock AuthState
+        val authState = AuthState()
+        val authStateJson = "{\"test\":\"data\"}"
+
+        // Mock AuthState serialization
+        mockkStatic(AuthState::class)
+        every { authState.jsonSerializeString() } returns authStateJson
+
+        // Save AuthState
+        tokenStorage.saveAuthState(authState)
+
+        // Load AuthState
+        every { AuthState.jsonDeserialize(authStateJson) } returns authState
+        val loadedAuthState = tokenStorage.loadAuthState()
+
+        // Verify
+        assertNotNull(loadedAuthState)
+        verify { authState.jsonSerializeString() }
+        verify { AuthState.jsonDeserialize(authStateJson) }
+
+        unmockkStatic(AuthState::class)
+    }
+
+    /**
+     * Test: loadAuthState returns null when no state exists
+     *
+     * Verifies that loadAuthState returns null when no AuthState has been saved
+     */
+    @Test
+    fun `loadAuthState should return null when no state exists`() {
+        // Clear tokens first
+        tokenStorage.clearTokens()
+
+        // Load AuthState
+        val loadedAuthState = tokenStorage.loadAuthState()
+
+        // Verify
+        assertNull(loadedAuthState)
+    }
+
+    /**
+     * Test: clearTokens removes all data
+     *
+     * Verifies that clearTokens removes AuthState and OIDC configuration
+     */
+    @Test
+    fun `clearTokens should remove all data`() {
+        // Create and save mock AuthState
+        val authState = AuthState()
+        val authStateJson = "{\"test\":\"data\"}"
+
+        mockkStatic(AuthState::class)
+        every { authState.jsonSerializeString() } returns authStateJson
+        tokenStorage.saveAuthState(authState)
+
+        // Save OIDC configuration
+        tokenStorage.saveOidcConfig("{\"config\":\"data\"}")
+
+        // Clear tokens
+        tokenStorage.clearTokens()
+
+        // Verify AuthState is cleared (no mocking needed - should return null)
+        val loadedAuthState = tokenStorage.loadAuthState()
+        assertNull(loadedAuthState)
+
+        // Verify OIDC configuration is cleared
+        val loadedConfig = tokenStorage.loadOidcConfig()
+        assertNull(loadedConfig)
+
+        unmockkStatic(AuthState::class)
+    }
+
+    /**
+     * Test: saveOidcConfig and loadOidcConfig
+     *
+     * Verifies that OIDC configuration can be saved and loaded
+     */
+    @Test
+    fun `saveOidcConfig and loadOidcConfig should work correctly`() {
+        val configJson = "{\"issuer\":\"http://localhost:8001\"}"
+
+        // Save configuration
+        tokenStorage.saveOidcConfig(configJson)
+
+        // Load configuration
+        val loadedConfig = tokenStorage.loadOidcConfig()
+
+        // Verify
+        assertNotNull(loadedConfig)
+        assertEquals(configJson, loadedConfig)
+    }
+
+    /**
+     * Test: isAuthenticated returns true when valid AuthState exists
+     *
+     * Verifies authentication check with valid AuthState
+     */
+    @Test
+    fun `isAuthenticated should return true when valid AuthState exists`() {
+        // Create mock AuthState
+        val authState = mockk<AuthState>()
+        val authStateJson = "{\"test\":\"data\"}"
+
+        mockkStatic(AuthState::class)
+        every { authState.jsonSerializeString() } returns authStateJson
+        every { authState.isAuthorized } returns true
+        every { AuthState.jsonDeserialize(authStateJson) } returns authState
+
+        // Save AuthState
+        tokenStorage.saveAuthState(authState)
+
+        // Check authentication
+        val isAuthenticated = tokenStorage.isAuthenticated()
+
+        // Verify
+        assertTrue(isAuthenticated)
+        verify { authState.isAuthorized }
+
+        unmockkStatic(AuthState::class)
+    }
+
+    /**
+     * Test: isAuthenticated returns false when no AuthState exists
+     *
+     * Verifies authentication check returns false when user not authenticated
+     */
+    @Test
+    fun `isAuthenticated should return false when no AuthState exists`() {
+        // Clear tokens
+        tokenStorage.clearTokens()
+
+        // Check authentication
+        val isAuthenticated = tokenStorage.isAuthenticated()
+
+        // Verify
+        assertFalse(isAuthenticated)
+    }
+
+    /**
+     * Test: isAuthenticated returns false when AuthState is not authorized
+     *
+     * Verifies authentication check with unauthorized AuthState
+     */
+    @Test
+    fun `isAuthenticated should return false when AuthState not authorized`() {
+        // Create mock AuthState (not authorized)
+        val authState = mockk<AuthState>()
+        val authStateJson = "{\"test\":\"data\"}"
+
+        mockkStatic(AuthState::class)
+        every { authState.jsonSerializeString() } returns authStateJson
+        every { authState.isAuthorized } returns false
+        every { AuthState.jsonDeserialize(authStateJson) } returns authState
+
+        // Save AuthState
+        tokenStorage.saveAuthState(authState)
+
+        // Check authentication
+        val isAuthenticated = tokenStorage.isAuthenticated()
+
+        // Verify
+        assertFalse(isAuthenticated)
+        verify { authState.isAuthorized }
+
+        unmockkStatic(AuthState::class)
+    }
+
+    /**
+     * Test: saveAuthState handles serialization errors
+     *
+     * Verifies that saveAuthState throws IllegalStateException on serialization failure
+     */
+    @Test(expected = IllegalStateException::class)
+    fun `saveAuthState should throw IllegalStateException on serialization error`() {
+        // Create mock AuthState that throws exception
+        val authState = mockk<AuthState>()
+
+        mockkStatic(AuthState::class)
+        every { authState.jsonSerializeString() } throws RuntimeException("Serialization failed")
+
+        // Attempt to save AuthState (should throw)
+        tokenStorage.saveAuthState(authState)
+
+        unmockkStatic(AuthState::class)
+    }
+
+    /**
+     * Test: loadAuthState handles deserialization errors
+     *
+     * Verifies that loadAuthState returns null on deserialization failure
+     */
+    @Test
+    fun `loadAuthState should return null on deserialization error`() {
+        // Clear tokens first to ensure no valid state
+        tokenStorage.clearTokens()
+
+        // Load AuthState (should return null)
+        val loadedAuthState = tokenStorage.loadAuthState()
+        assertNull(loadedAuthState)
+    }
+}

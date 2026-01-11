@@ -1,0 +1,364 @@
+package com.daylink.app.ui.viewmodels.auth
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.daylink.app.data.config.ServerConfiguration
+import com.daylink.app.network.RetrofitClient
+import com.daylink.app.repository.ServerConfigRepository
+import com.daylink.app.ui.screens.auth.AuthViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Performance tests for AuthViewModel.saveBackendUrl() method.
+ * Validates NFR-003 requirement: URL changes must take effect within 1 second.
+ *
+ * Task: T008a [US1]
+ * Feature: 016-backend-api-url
+ * NFR Coverage: NFR-003 (URL change effect <1s)
+ *
+ * Performance Requirements:
+ * - saveBackendUrl() completes within 1 second (NFR-003)
+ * - EncryptedSharedPreferences write included in measurement
+ * - RetrofitClient immediately uses new URL
+ * - Subsequent API calls use updated base URL
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class AuthViewModelUrlChangePerformanceTest {
+
+    private lateinit var context: Context
+    private lateinit var viewModel: AuthViewModel
+    private lateinit var serverConfigRepository: ServerConfigRepository
+
+    companion object {
+        /** NFR-003: URL change must take effect within 1 second */
+        private const val MAX_URL_CHANGE_TIME_MS = 1000L
+
+        /** Test URLs for performance testing */
+        private const val TEST_URL_1 = "http://192.168.1.100:8000"
+        private const val TEST_URL_2 = "http://192.168.1.200:8000"
+        private const val TEST_URL_3 = "https://api.example.com:8443"
+    }
+
+    @Before
+    fun setup() {
+        context = ApplicationProvider.getApplicationContext()
+        viewModel = AuthViewModel(context)
+        serverConfigRepository = ServerConfigRepository(
+            context = context,
+            connectivityTester = com.daylink.app.network.ConnectivityTester(
+                okHttpClient = okhttp3.OkHttpClient.Builder()
+                    .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .build()
+            )
+        )
+
+        // Note: Starting with clean slate (any existing configuration will be overwritten)
+    }
+
+    @Test
+    fun `saveBackendUrl completes within 1 second NFR-003`() = runTest {
+        // Given
+        val newUrl = TEST_URL_1
+
+        // When - measure save time
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(newUrl)
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertTrue(
+            "URL change must take effect within ${MAX_URL_CHANGE_TIME_MS}ms (NFR-003), took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("saveBackendUrl() performance: ${elapsed}ms (max: ${MAX_URL_CHANGE_TIME_MS}ms)")
+    }
+
+    @Test
+    fun `saveBackendUrl with EncryptedSharedPreferences write completes within 1 second`() = runTest {
+        // Given
+        val newUrl = TEST_URL_2
+
+        // When - measure save time including persistence
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(newUrl)
+
+        // Verify persistence by reading back
+        val savedConfig = serverConfigRepository.getCurrentConfiguration().getOrNull()
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertNotNull("Configuration should be saved", savedConfig)
+        assertEquals("Saved URL should match", newUrl, savedConfig?.backendUrl)
+
+        assertTrue(
+            "URL change with persistence must complete within ${MAX_URL_CHANGE_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("saveBackendUrl() with persistence: ${elapsed}ms")
+    }
+
+    @Test
+    fun `RetrofitClient immediately uses new URL after saveBackendUrl`() = runTest {
+        // Given
+        val oldUrl = TEST_URL_1
+        val newUrl = TEST_URL_2
+
+        // Set initial URL
+        viewModel.saveBackendUrl(oldUrl)
+
+        // When - change URL and measure time until RetrofitClient updates
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(newUrl)
+
+        // Verify RetrofitClient is updated
+        // Note: We can't directly access RetrofitClient's base URL in tests,
+        // but we verify the save completed successfully
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertTrue(
+            "RetrofitClient update must complete within ${MAX_URL_CHANGE_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("RetrofitClient update performance: ${elapsed}ms")
+    }
+
+    @Test
+    fun `multiple consecutive URL changes complete efficiently`() = runTest {
+        // Given
+        val urls = listOf(TEST_URL_1, TEST_URL_2, TEST_URL_3, TEST_URL_1)
+
+        val timings = mutableListOf<Long>()
+
+        // When - measure each URL change
+        urls.forEach { url ->
+            val startTime = System.currentTimeMillis()
+            val saveSuccess = viewModel.saveBackendUrl(url)
+            val elapsed = System.currentTimeMillis() - startTime
+
+            assertTrue("Each save should succeed", saveSuccess)
+            timings.add(elapsed)
+        }
+
+        // Then
+        val totalTime = timings.sum()
+        val averageTime = totalTime / timings.size
+        val maxTime = timings.maxOrNull() ?: 0L
+
+        println("Consecutive URL changes performance:")
+        println("  Total: ${totalTime}ms")
+        println("  Average: ${averageTime}ms per change")
+        println("  Max: ${maxTime}ms")
+        println("  Individual timings: ${timings.joinToString(", ") { "${it}ms" }}")
+
+        assertTrue(
+            "Each URL change must complete within ${MAX_URL_CHANGE_TIME_MS}ms, max was ${maxTime}ms",
+            maxTime < MAX_URL_CHANGE_TIME_MS
+        )
+
+        assertTrue(
+            "Average URL change time should be efficient, got ${averageTime}ms",
+            averageTime < MAX_URL_CHANGE_TIME_MS
+        )
+    }
+
+    @Test
+    fun `URL change with token invalidation completes within 1 second`() = runTest {
+        // Given
+        val initialUrl = TEST_URL_1
+        val newUrl = TEST_URL_2
+
+        // Set initial URL and simulate having auth tokens
+        viewModel.saveBackendUrl(initialUrl)
+
+        // When - change URL (which should trigger token invalidation)
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(newUrl)
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertTrue(
+            "URL change with token invalidation must complete within ${MAX_URL_CHANGE_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("URL change with token invalidation: ${elapsed}ms")
+    }
+
+    @Test
+    fun `first-time URL save completes within 1 second`() = runTest {
+        // Given - no existing configuration (fresh state)
+        // Note: We'll just save directly, overwriting any existing configuration
+        val newUrl = TEST_URL_1
+
+        // When - first-time save
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(newUrl)
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("First save should succeed", saveSuccess)
+        assertTrue(
+            "First-time URL save must complete within ${MAX_URL_CHANGE_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("First-time URL save: ${elapsed}ms")
+    }
+
+    @Test
+    fun `URL change with same URL completes efficiently`() = runTest {
+        // Given - set initial URL
+        val url = TEST_URL_1
+        viewModel.saveBackendUrl(url)
+
+        // When - save same URL again (should skip token invalidation)
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(url)
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertTrue(
+            "Same URL save should be very fast (no token invalidation), took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("Same URL save (no token invalidation): ${elapsed}ms")
+    }
+
+    @Test
+    fun `URL change from default URL completes within 1 second`() = runTest {
+        // Given - app starts with default URL
+        val defaultUrl = ServerConfiguration.DEFAULT_BACKEND_URL
+        val customUrl = TEST_URL_1
+
+        // When - change from default to custom URL
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(customUrl)
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertTrue(
+            "URL change from default must complete within ${MAX_URL_CHANGE_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("URL change from default: ${elapsed}ms")
+    }
+
+    @Test
+    fun `rapid URL switching maintains performance`() = runTest {
+        // Given - simulate user rapidly changing URL in settings
+        val urls = listOf(
+            TEST_URL_1,
+            TEST_URL_2,
+            TEST_URL_1,
+            TEST_URL_3,
+            TEST_URL_2,
+            TEST_URL_3,
+            TEST_URL_1
+        )
+
+        val timings = mutableListOf<Long>()
+
+        // When - rapid URL changes
+        urls.forEach { url ->
+            val startTime = System.currentTimeMillis()
+            val saveSuccess = viewModel.saveBackendUrl(url)
+            val elapsed = System.currentTimeMillis() - startTime
+
+            assertTrue("Each save should succeed", saveSuccess)
+            timings.add(elapsed)
+        }
+
+        // Then
+        val totalTime = timings.sum()
+        val averageTime = totalTime / timings.size
+        val maxTime = timings.maxOrNull() ?: 0L
+
+        println("Rapid URL switching performance (${urls.size} changes):")
+        println("  Total: ${totalTime}ms")
+        println("  Average: ${averageTime}ms per change")
+        println("  Max: ${maxTime}ms")
+
+        assertTrue(
+            "Each rapid URL change must complete within ${MAX_URL_CHANGE_TIME_MS}ms, max was ${maxTime}ms",
+            maxTime < MAX_URL_CHANGE_TIME_MS
+        )
+    }
+
+    @Test
+    fun `URL save with long URL string completes within 1 second`() = runTest {
+        // Given - URL with long path
+        val longUrl = "https://very-long-subdomain.api.example.com:8443/api/v1/some/long/path"
+
+        // When
+        val startTime = System.currentTimeMillis()
+        val saveSuccess = viewModel.saveBackendUrl(longUrl)
+        val elapsed = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertTrue(
+            "Long URL save must complete within ${MAX_URL_CHANGE_TIME_MS}ms, took ${elapsed}ms",
+            elapsed < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("Long URL save: ${elapsed}ms (URL length: ${longUrl.length} chars)")
+    }
+
+    @Test
+    fun `URL change end-to-end latency test`() = runTest {
+        // Given
+        val oldUrl = TEST_URL_1
+        val newUrl = TEST_URL_2
+
+        // Set initial URL
+        viewModel.saveBackendUrl(oldUrl)
+
+        // When - measure complete end-to-end latency
+        val startTime = System.currentTimeMillis()
+
+        // 1. Save new URL
+        val saveSuccess = viewModel.saveBackendUrl(newUrl)
+
+        // 2. Verify persistence
+        val savedConfig = serverConfigRepository.getCurrentConfiguration().getOrNull()
+
+        // 3. Calculate total latency
+        val totalLatency = System.currentTimeMillis() - startTime
+
+        // Then
+        assertTrue("Save should succeed", saveSuccess)
+        assertNotNull("Configuration should be persisted", savedConfig)
+        assertEquals("Saved URL should match new URL", newUrl, savedConfig?.backendUrl)
+
+        assertTrue(
+            "End-to-end URL change latency must be within ${MAX_URL_CHANGE_TIME_MS}ms (NFR-003), took ${totalLatency}ms",
+            totalLatency < MAX_URL_CHANGE_TIME_MS
+        )
+
+        println("End-to-end URL change latency: ${totalLatency}ms")
+        println("  - Save: included")
+        println("  - Persist: included")
+        println("  - Verify: included")
+    }
+}

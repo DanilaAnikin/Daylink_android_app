@@ -1,0 +1,400 @@
+package com.daylink.app.ui.components.chat
+
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import com.daylink.app.data.chat.DirectConversation
+import com.daylink.app.data.chat.User
+import com.daylink.app.data.chat.WorkspaceConversation
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * T068b: Unit tests for ConversationListItem component
+ *
+ * Tests:
+ * - ConversationListItem displays correctly for regular users
+ * - ConversationListItem displays "[Deleted User]" for inactive users
+ * - Placeholder avatar is shown for deleted users
+ * - Last message preview is shown
+ * - Unread badge appears when unreadCount > 0
+ *
+ * Requirements: FR-061 (Deleted user handling)
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class ConversationListItemTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun conversationListItem_displaysUserName() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "Hello, how are you?"
+        )
+        val otherUser = User(
+            id = 2,
+            username = "johndoe",
+            email = "john@test.com",
+            firstName = "John",
+            lastName = "Doe",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert
+        composeTestRule.onNodeWithText("John Doe").assertExists()
+        composeTestRule.onNodeWithText("Hello, how are you?").assertExists()
+    }
+
+    @Test
+    fun conversationListItem_displaysDeletedUser_whenUserInactive() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 999,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "Last message"
+        )
+        val otherUser = User(
+            id = 999,
+            username = "deleteduser",
+            email = "deleted@test.com",
+            firstName = "Deleted",
+            lastName = "User",
+            isActive = false // Inactive user
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert - should show "[Deleted User]" instead of actual name
+        composeTestRule.onNodeWithText("[Deleted User]").assertExists()
+        composeTestRule.onNodeWithText("Deleted User").assertDoesNotExist()
+    }
+
+    @Test
+    fun conversationListItem_showsPlaceholderAvatar_forDeletedUser() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 999,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "Message"
+        )
+        val otherUser = User(
+            id = 999,
+            username = "deleteduser",
+            email = "deleted@test.com",
+            firstName = "Deleted",
+            lastName = "User",
+            avatarUrl = "http://example.com/avatar.jpg", // Has avatar URL but inactive
+            isActive = false
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert - should show "?" placeholder for deleted user
+        composeTestRule.onNodeWithText("?").assertExists()
+    }
+
+    @Test
+    fun conversationListItem_showsUnreadBadge_whenUnreadCountGreaterThanZero() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "New message"
+        )
+        val otherUser = User(
+            id = 2,
+            username = "alice",
+            email = "alice@test.com",
+            firstName = "Alice",
+            lastName = "Smith",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 5,
+                onClick = {}
+            )
+        }
+
+        // Assert - should show unread badge
+        composeTestRule.onNodeWithTag("unread_badge").assertExists()
+    }
+
+    @Test
+    fun conversationListItem_hidesUnreadBadge_whenUnreadCountIsZero() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "Message"
+        )
+        val otherUser = User(
+            id = 2,
+            username = "bob",
+            email = "bob@test.com",
+            firstName = "Bob",
+            lastName = "Jones",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert - should not show unread badge
+        composeTestRule.onNodeWithTag("unread_badge").assertDoesNotExist()
+    }
+
+    @Test
+    fun conversationListItem_showsLastMessagePreview() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "This is a long message that should be displayed as preview text"
+        )
+        val otherUser = User(
+            id = 2,
+            username = "charlie",
+            email = "charlie@test.com",
+            firstName = "Charlie",
+            lastName = "Brown",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert - should show truncated preview (first 50 chars)
+        composeTestRule.onNodeWithText("This is a long message that should be displayed as preview text".take(50)).assertExists()
+    }
+
+    @Test
+    fun conversationListItem_showsNoMessagesYet_whenNoLastMessage() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = null,
+            lastMessagePreview = null
+        )
+        val otherUser = User(
+            id = 2,
+            username = "david",
+            email = "david@test.com",
+            firstName = "David",
+            lastName = "Wilson",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert
+        composeTestRule.onNodeWithText("No messages yet").assertExists()
+    }
+
+    @Test
+    fun conversationListItem_showsRelativeTimestamp() {
+        // Arrange - message from 10 minutes ago
+        val tenMinutesAgo = System.currentTimeMillis() - (10 * 60 * 1000)
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = tenMinutesAgo,
+            lastMessagePreview = "Recent message"
+        )
+        val otherUser = User(
+            id = 2,
+            username = "emma",
+            email = "emma@test.com",
+            firstName = "Emma",
+            lastName = "Davis",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert - should show "10m ago"
+        composeTestRule.onNodeWithText("10m ago").assertExists()
+    }
+
+    @Test
+    fun conversationListItem_handlesNullUser() {
+        // Arrange
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 999,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "Message from unknown"
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = null,
+                unreadCount = 0,
+                onClick = {}
+            )
+        }
+
+        // Assert - should show "Unknown User"
+        composeTestRule.onNodeWithText("Unknown User").assertExists()
+    }
+
+    @Test
+    fun workspaceConversationListItem_showsMemberCount() {
+        // Arrange
+        val workspace = WorkspaceConversation(
+            id = "ws1",
+            name = "Project Team",
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "Team message",
+            memberCount = 15,
+            myRole = "admin"
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                workspace = workspace,
+                unreadCount = 3,
+                onClick = {}
+            )
+        }
+
+        // Assert
+        composeTestRule.onNodeWithText("Project Team").assertExists()
+        composeTestRule.onNodeWithText("15 members").assertExists()
+        composeTestRule.onNodeWithText("Team message").assertExists()
+    }
+
+    @Test
+    fun conversationListItem_triggersOnClick() {
+        // Arrange
+        var clicked = false
+        val conversation = DirectConversation(
+            id = "conv1",
+            participant1Id = 1,
+            participant2Id = 2,
+            createdAt = System.currentTimeMillis(),
+            lastMessageAt = System.currentTimeMillis(),
+            lastMessagePreview = "Click test"
+        )
+        val otherUser = User(
+            id = 2,
+            username = "test",
+            email = "test@test.com",
+            firstName = "Test",
+            lastName = "User",
+            isActive = true
+        )
+
+        // Act
+        composeTestRule.setContent {
+            ConversationListItem(
+                conversation = conversation,
+                otherUser = otherUser,
+                unreadCount = 0,
+                onClick = { clicked = true }
+            )
+        }
+
+        // Click on the item
+        composeTestRule.onNodeWithText("Test User").performClick()
+
+        // Assert
+        assert(clicked) { "onClick should have been triggered" }
+    }
+}

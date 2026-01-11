@@ -1,0 +1,264 @@
+package com.daylink.app.data.chat
+
+import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.daylink.app.data.AppDatabase
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * DAO Contract Test for User entity (T004)
+ *
+ * Tests:
+ * - getUserById()
+ * - searchUsers()
+ * - insertUser()
+ * - insertUsers()
+ * - deleteStaleUsers()
+ * - Deleted user handling (FR-061): searchUsers() excludes inactive users
+ *
+ * Expected: ALL TESTS MUST FAIL (entities not implemented yet)
+ * This validates TDD Red-Green-Refactor cycle per Constitution Principle I
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [28], manifest = Config.NONE)
+class UserDaoTest {
+
+    @get:Rule
+    val instantTaskExecutorRule = InstantTaskExecutorRule()
+
+    private lateinit var database: AppDatabase
+    private lateinit var userDao: UserDao
+
+    @Before
+    fun setup() {
+        // Create in-memory database for testing
+        database = Room.inMemoryDatabaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            AppDatabase::class.java
+        )
+            .allowMainThreadQueries()
+            .build()
+
+        userDao = database.chatUserDao()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `getUserById returns user when exists`() = runBlocking {
+        // Arrange
+        val user = User(
+            id = 1,
+            username = "alice",
+            email = "alice@test.com",
+            firstName = "Alice",
+            lastName = "Smith",
+            avatarUrl = "https://example.com/avatar.jpg",
+            isActive = true,
+            cachedAt = System.currentTimeMillis()
+        )
+        userDao.insertUser(user)
+
+        // Act
+        val result = userDao.getUserById(1)
+
+        // Assert
+        assertNotNull(result)
+        assertEquals("alice", result.username)
+        assertEquals("alice@test.com", result.email)
+        assertEquals("alice", result.displayName) // displayName returns username when it's not a placeholder
+    }
+
+    @Test
+    fun `getUserById returns null when user does not exist`() = runBlocking {
+        // Act
+        val result = userDao.getUserById(999)
+
+        // Assert
+        assertNull(result)
+    }
+
+    @Test
+    fun `searchUsers filters by username`() = runBlocking {
+        // Arrange
+        val users = listOf(
+            User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true),
+            User(2, "bob", "bob@test.com", "Bob", "Jones", isActive = true),
+            User(3, "charlie", "charlie@test.com", "Charlie", "Brown", isActive = true)
+        )
+        userDao.insertUsers(users)
+
+        // Act
+        val results = userDao.searchUsers("ali")
+
+        // Assert
+        assertEquals(1, results.size)
+        assertEquals("alice", results[0].username)
+    }
+
+    @Test
+    fun `searchUsers filters by email`() = runBlocking {
+        // Arrange
+        val users = listOf(
+            User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true),
+            User(2, "bob", "bob@company.com", "Bob", "Jones", isActive = true)
+        )
+        userDao.insertUsers(users)
+
+        // Act
+        val results = userDao.searchUsers("company")
+
+        // Assert
+        assertEquals(1, results.size)
+        assertEquals("bob", results[0].username)
+    }
+
+    @Test
+    fun `searchUsers excludes deleted users (FR-061)`() = runBlocking {
+        // Arrange - Insert active user and deleted user
+        val activeUser = User(
+            id = 1,
+            username = "alice",
+            email = "alice@test.com",
+            firstName = "Alice",
+            lastName = "Smith",
+            isActive = true,
+            cachedAt = System.currentTimeMillis()
+        )
+        val deletedUser = User(
+            id = 2,
+            username = "bob",
+            email = "bob@test.com",
+            firstName = "Bob",
+            lastName = "Jones",
+            isActive = false, // Deleted user
+            cachedAt = System.currentTimeMillis()
+        )
+        userDao.insertUsers(listOf(activeUser, deletedUser))
+
+        // Act - Search for all users
+        val results = userDao.searchUsers("")
+
+        // Assert - Only active user returned
+        assertEquals(1, results.size)
+        assertEquals("alice", results[0].username)
+        assertTrue(results[0].isActive)
+    }
+
+    @Test
+    fun `searchUsers returns max 10 results`() = runBlocking {
+        // Arrange - Insert 15 users
+        val users = (1..15).map { i ->
+            User(
+                id = i,
+                username = "user$i",
+                email = "user$i@test.com",
+                firstName = "User",
+                lastName = "$i",
+                isActive = true
+            )
+        }
+        userDao.insertUsers(users)
+
+        // Act
+        val results = userDao.searchUsers("user")
+
+        // Assert
+        assertTrue(results.size <= 10, "Should return max 10 results, got ${results.size}")
+    }
+
+    @Test
+    fun `insertUser replaces existing user on conflict`() = runBlocking {
+        // Arrange
+        val user1 = User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true)
+        userDao.insertUser(user1)
+
+        // Act - Insert same id with different data
+        val user2 = User(1, "alice_updated", "alice@new.com", "Alice", "Johnson", isActive = true)
+        userDao.insertUser(user2)
+
+        // Assert
+        val result = userDao.getUserById(1)
+        assertNotNull(result)
+        assertEquals("alice_updated", result.username)
+        assertEquals("alice@new.com", result.email)
+        assertEquals("Johnson", result.lastName)
+    }
+
+    @Test
+    fun `insertUsers inserts multiple users`() = runBlocking {
+        // Arrange
+        val users = listOf(
+            User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true),
+            User(2, "bob", "bob@test.com", "Bob", "Jones", isActive = true),
+            User(3, "charlie", "charlie@test.com", "Charlie", "Brown", isActive = true)
+        )
+
+        // Act
+        userDao.insertUsers(users)
+
+        // Assert
+        val alice = userDao.getUserById(1)
+        val bob = userDao.getUserById(2)
+        val charlie = userDao.getUserById(3)
+
+        assertNotNull(alice)
+        assertNotNull(bob)
+        assertNotNull(charlie)
+        assertEquals(3, listOf(alice, bob, charlie).size)
+    }
+
+    @Test
+    fun `deleteStaleUsers removes users older than expiry time`() = runBlocking {
+        // Arrange
+        val now = System.currentTimeMillis()
+        val oneDayAgo = now - (24 * 60 * 60 * 1000)
+        val twoDaysAgo = now - (2 * 24 * 60 * 60 * 1000)
+
+        val recentUser = User(1, "alice", "alice@test.com", "Alice", "Smith", isActive = true, cachedAt = now)
+        val oldUser = User(2, "bob", "bob@test.com", "Bob", "Jones", isActive = true, cachedAt = twoDaysAgo)
+
+        userDao.insertUsers(listOf(recentUser, oldUser))
+
+        // Act - Delete users cached before 1 day ago
+        userDao.deleteStaleUsers(oneDayAgo)
+
+        // Assert
+        val alice = userDao.getUserById(1)
+        val bob = userDao.getUserById(2)
+
+        assertNotNull(alice, "Recent user should still exist")
+        assertNull(bob, "Old user should be deleted")
+    }
+
+    @Test
+    fun `displayName computed property returns full name`() {
+        // Arrange & Act - Use placeholder username so displayName falls back to full name
+        val user = User(
+            id = 1,
+            username = "user_1", // Placeholder pattern, so displayName will use full name
+            email = "alice@test.com",
+            firstName = "Alice",
+            lastName = "Smith",
+            isActive = true
+        )
+
+        // Assert
+        assertEquals("Alice Smith", user.displayName)
+    }
+}
